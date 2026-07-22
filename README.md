@@ -12,7 +12,11 @@ A local, self-refreshing dashboard implementing the PTM indicator framework as a
    (reported GDP, corporate profits, housing completions) is shown as context only.
 4. **Bottom-Up Quant Screen** — watchlist fundamentals, sector-relative P/E ranking, PEG implied
    target prices (P = PEG baseline × G × forward EPS) with an interactive calculator, and
-   balance-sheet health / value-trap filtering.
+   balance-sheet health / value-trap filtering. Includes the quant-comps forward-estimate set
+   (mirrors the Google Sheet): **EPS FY1/FY2/FY3, EG F1/F2/F3, PE FY1/FY2/FY3, PEG F1/F2/F3** —
+   FY1/FY2 from Yahoo analyst consensus (same source as the sheet's Apps Script), FY3 = FY2 grown
+   at analyst long-term growth with fallback to F2 growth when LTG isn't published. PE F1 / PEG F1 /
+   PEG F2 are sortable columns in the table; the full FY grid is in each ticker's detail panel.
 
 ## Daily / weekly use
 

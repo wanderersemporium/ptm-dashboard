@@ -104,6 +104,10 @@
     </div>
     <div class="card" id="stock-detail" hidden></div>
     <p class="methodology">
+      Forward columns follow the quant-comps sheet: EPS FY1/FY2 are Yahoo analyst consensus for the
+      current and next fiscal year; EPS FY3 = FY2 grown at the analyst long-term growth rate (falling
+      back to F2 growth when LTG isn't published). EG F1 measures FY1 vs trailing EPS on an absolute
+      base, so improvement off a loss reads positive; PEG Fn = PE FYn ÷ EG Fn.
       Implied target price = PEG baseline × expected EPS growth (%) × forward EPS.
       A stock trading at a premium P/E to sector peers is priced for superior forward growth —
       the screen flags where the live price and the growth-implied price disagree.

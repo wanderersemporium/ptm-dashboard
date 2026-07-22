@@ -736,6 +736,9 @@ const COLS = [
   { key: "forwardPE", label: "Fwd P/E", fmt: (v) => fmt.fix(v, 1) },
   { key: "fwdPeVsSectorPct", label: "vs Sector", fmt: (v) => fmt.signed(v, 0, "%"), signed: true, invert: true },
   { key: "pegRatio", label: "PEG", fmt: (v) => fmt.fix(v, 2) },
+  { key: "peF1", label: "PE F1", fmt: (v) => fmt.fix(v, 1) },
+  { key: "pegF1", label: "PEG F1", fmt: (v) => fmt.fix(v, 2) },
+  { key: "pegF2", label: "PEG F2", fmt: (v) => fmt.fix(v, 2) },
   { key: "evToEbitda", label: "EV/EBITDA", fmt: (v) => fmt.fix(v, 1) },
   { key: "growthDefaultPct", label: "EPS Gr %", fmt: (v) => fmt.signed(v, 1), signed: true },
   { key: "impliedTarget", label: "PEG Target", fmt: (v) => fmt.money(v) },
@@ -807,7 +810,7 @@ function drawTable(data) {
     tdT.append(el("span", "tk", s.ticker), document.createTextNode(" "), el("span", "tk-name", s.name));
     tr.append(tdT);
     tr.append(el("td", "txt", s.sector));
-    for (const col of COLS.slice(2, 10)) {
+    for (const col of COLS.slice(2, COLS.length - 2)) {
       const v = s[col.key];
       let txt = col.fmt(v);
       const flagged = (col.key === "impliedTarget" || col.key === "impliedUpsidePct") && s.pegNotes && s.pegNotes.length;
@@ -873,6 +876,38 @@ function renderDetail(data, s) {
   }
   cLeft.append(kvRow("Street mean target", fmt.money(s.analystTarget) + (isNum(s.analystCount) ? ` (${s.analystCount} analysts)` : "")));
   if (s.recommendation) cLeft.append(kvRow("Street view", s.recommendation.replace(/_/g, " ")));
+
+  // Forward-year estimate grid (EPS / EG / PE / PEG × FY1–FY3), quant-comps style
+  const f = s.fwd || {};
+  if (f.epsFy1 != null || f.epsFy2 != null) {
+    cLeft.append(el("div", "tile-label fwd-title", "Forward estimates (Yahoo consensus)"));
+    const ft = el("table", "fwd-table");
+    const th = el("thead");
+    const hr0 = el("tr");
+    ["", "FY1", "FY2", "FY3"].forEach((h, i) => hr0.append(el("th", i === 0 ? "txt" : null, h)));
+    th.append(hr0);
+    ft.append(th);
+    const tb = el("tbody");
+    const rows = [
+      ["EPS", f.epsFy1, f.epsFy2, f.epsFy3, (v) => fmt.fix(v, 2)],
+      ["EG %", f.egF1Pct, f.egF2Pct, f.egF3Pct, (v) => fmt.signed(v, 1)],
+      ["P/E", f.peF1, f.peF2, f.peF3, (v) => fmt.fix(v, 1)],
+      ["PEG", f.pegF1, f.pegF2, f.pegF3, (v) => fmt.fix(v, 2)],
+    ];
+    for (const [label, v1, v2, v3, fmtFn] of rows) {
+      const tr = el("tr");
+      tr.style.cursor = "default";
+      tr.append(el("td", "txt", label), el("td", null, fmtFn(v1)), el("td", null, fmtFn(v2)), el("td", null, fmtFn(v3)));
+      tb.append(tr);
+    }
+    ft.append(tb);
+    cLeft.append(ft);
+    const bits = [];
+    if (f.epsFy0 != null) bits.push(`FY0 (TTM) EPS ${fmt.fix(f.epsFy0, 2)}`);
+    if (isNum(f.analysts)) bits.push(`${f.analysts} analysts`);
+    bits.push(`FY3 = FY2 grown at ${f.egF3Source || "F2 growth"}`);
+    cLeft.append(el("div", "meta", bits.join(" · ")));
+  }
   cLeft.append(kvRow("Revenue growth (YoY)", fmt.signed(s.revenueGrowthPct, 1, "%")));
   cLeft.append(kvRow("Gross / Op margin", `${fmt.fix(s.grossMarginPct, 1)}% / ${fmt.fix(s.operatingMarginPct, 1)}%`));
   cLeft.append(kvRow("ROE", fmt.fix(s.roePct, 1) + "%"));
@@ -950,7 +985,12 @@ function renderDetail(data, s) {
       const up = isNum(s.price) ? (p / s.price - 1) * 100 : null;
       upside.textContent = isNum(up) ? fmt.signed(up, 1, "% vs live price") : "";
       upside.className = "tile-delta " + ((up ?? 0) >= 0 ? "up" : "down");
-      cmp.textContent = `Growth candidates — fwd/trailing EPS implied: ${fmt.signed(s.growthEpsImpliedPct, 1, "%")} · last reported: ${fmt.signed(s.growthReportedPct, 1, "%")}`;
+      const fy = s.fwd || {};
+      const fyBits = [];
+      if (isNum(fy.egF1Pct)) fyBits.push(`EG F1 ${fmt.signed(fy.egF1Pct, 1)}%`);
+      if (isNum(fy.egF2Pct)) fyBits.push(`EG F2 ${fmt.signed(fy.egF2Pct, 1)}%`);
+      cmp.textContent = `Growth candidates — fwd/trailing implied: ${fmt.signed(s.growthEpsImpliedPct, 1, "%")} · reported: ${fmt.signed(s.growthReportedPct, 1, "%")}` +
+        (fyBits.length ? ` · consensus: ${fyBits.join(", ")}` : "");
     } else {
       target.textContent = "n/a";
       upside.textContent = "PEG pricing needs positive growth and positive forward EPS";

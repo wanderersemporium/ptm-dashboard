@@ -749,6 +749,72 @@ def fetch_stocks(cfg):
             forward_eps = info.get("forwardEps")
             earnings_growth = info.get("earningsGrowth")
 
+            # ---- Forward-year analyst estimates (mirrors the quant-comps sheet) ----
+            # FY1/FY2 = Yahoo consensus for current/next fiscal year; FY3 = FY2 grown
+            # at analyst long-term growth (falls back to F2 growth when LTG is n/a,
+            # which is the sheet's observed behavior). EG uses |base| so improvement
+            # off a loss reads as positive. PEG = PE / EG-in-percent, as in the sheet.
+            def _fin(x):
+                try:
+                    x = float(x)
+                    return x if math.isfinite(x) else None
+                except (TypeError, ValueError):
+                    return None
+
+            eps_fy1 = eps_fy2 = fy_analysts = None
+            try:
+                ee = t.earnings_estimate
+                if ee is not None and not ee.empty:
+                    if "0y" in ee.index:
+                        eps_fy1 = _fin(ee.at["0y", "avg"])
+                        n = _fin(ee.at["0y", "numberOfAnalysts"])
+                        fy_analysts = int(n) if n else None
+                    if "+1y" in ee.index:
+                        eps_fy2 = _fin(ee.at["+1y", "avg"])
+            except Exception:
+                pass
+            ltg = None
+            try:
+                ge = t.growth_estimates
+                if ge is not None and "LTG" in ge.index:
+                    ltg = _fin(ge.at["LTG", "stockTrend"])
+            except Exception:
+                pass
+
+            def _eg(new, base):
+                if new is None or base is None or base == 0:
+                    return None
+                return (new - base) / abs(base)
+
+            eg_f1 = _eg(eps_fy1, trailing_eps if isinstance(trailing_eps, (int, float)) else None)
+            eg_f2 = _eg(eps_fy2, eps_fy1)
+            eg_f3 = ltg if ltg is not None else eg_f2
+            eg_f3_source = "analyst LTG" if ltg is not None else "F2 growth (LTG n/a)"
+            eps_fy3 = eps_fy2 * (1.0 + eg_f3) if (eps_fy2 is not None and eg_f3 is not None) else None
+
+            def _pe(p, e):
+                return round(p / e, 2) if (isinstance(p, (int, float)) and e not in (None, 0)) else None
+
+            def _peg(pe, eg):
+                if pe is None or eg is None or eg == 0:
+                    return None
+                return round(pe / (eg * 100.0), 2)
+
+            pe_f1, pe_f2, pe_f3 = _pe(price, eps_fy1), _pe(price, eps_fy2), _pe(price, eps_fy3)
+            fwd = {
+                "epsFy0": round(trailing_eps, 2) if isinstance(trailing_eps, (int, float)) else None,
+                "epsFy1": round(eps_fy1, 2) if eps_fy1 is not None else None,
+                "epsFy2": round(eps_fy2, 2) if eps_fy2 is not None else None,
+                "epsFy3": round(eps_fy3, 2) if eps_fy3 is not None else None,
+                "egF1Pct": round(eg_f1 * 100.0, 2) if eg_f1 is not None else None,
+                "egF2Pct": round(eg_f2 * 100.0, 2) if eg_f2 is not None else None,
+                "egF3Pct": round(eg_f3 * 100.0, 2) if eg_f3 is not None else None,
+                "peF1": pe_f1, "peF2": pe_f2, "peF3": pe_f3,
+                "pegF1": _peg(pe_f1, eg_f1), "pegF2": _peg(pe_f2, eg_f2), "pegF3": _peg(pe_f3, eg_f3),
+                "egF3Source": eg_f3_source,
+                "analysts": fy_analysts,
+            }
+
             # Growth candidates for the PEG target-price formula (percent units)
             g_eps_implied = None
             if trailing_eps and forward_eps and trailing_eps > 0 and forward_eps > 0:
@@ -838,6 +904,8 @@ def fetch_stocks(cfg):
                 "pegNotes": peg_notes,
                 "impliedTarget": implied_target,
                 "impliedUpsidePct": implied_upside,
+                "fwd": fwd,
+                "peF1": fwd["peF1"], "pegF1": fwd["pegF1"], "pegF2": fwd["pegF2"],
                 "balanceSheetFlags": flags,
                 "spark": hist_spark,
             })
