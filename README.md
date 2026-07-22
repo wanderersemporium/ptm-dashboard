@@ -1,0 +1,59 @@
+# PTM Quant Dashboard
+
+A local, self-refreshing dashboard implementing the PTM indicator framework as a four-stage funnel:
+
+1. **Macro Tide — Leading indicators** (yield curve, real rates, M2, credit spreads, VIX, ISM PMIs,
+   consumer expectations, building permits, NFIB, Caixin, Eurozone ESI) → each scored bullish /
+   neutral / bearish, weighted into a composite **Tide Score** (−100…+100).
+2. **Confirmation — Coincident** (housing starts vs the permits signal from 6 months earlier) →
+   verifies the leading signal is translating into physical activity.
+3. **The Call — Portfolio Bias** (Risk-On / Lean Long / Neutral / Lean Short / Risk-Off) plus the
+   **divergence check**: the S&P 500's own trend vs the fundamental composite. Lagging data
+   (reported GDP, corporate profits, housing completions) is shown as context only.
+4. **Bottom-Up Quant Screen** — watchlist fundamentals, sector-relative P/E ranking, PEG implied
+   target prices (P = PEG baseline × G × forward EPS) with an interactive calculator, and
+   balance-sheet health / value-trap filtering.
+
+## Daily / weekly use
+
+```bash
+cd ptm-dashboard
+python3 fetch_data.py          # pulls all live data, recomputes scores → data.json
+python3 -m http.server 8742    # serve (browsers block fetch() on file://)
+# open http://localhost:8742
+```
+
+## Monthly maintenance — manual inputs
+
+ISM, NFIB, and Caixin are licensed series with no free machine-readable feed. Update them in
+`config.json → manualInputs` after each release (values + `asOf` date):
+
+| Input | Source | Typical release |
+|---|---|---|
+| ISM Manufacturing PMI (+ New Orders, Inventories) | ismworld.org | 1st business day |
+| ISM Services PMI | ismworld.org | 3rd business day |
+| NFIB Small Business Optimism | nfib.com | ~2nd Tuesday |
+| Caixin Manufacturing PMI | Caixin / S&P Global press release | 1st business day |
+| UMich Index of Consumer Expectations (optional — live UMCSENT proxy used if null) | sca.isr.umich.edu | mid-month prelim |
+
+**Staleness is handled automatically**: manual entries older than 45 days get half weight; older
+than 90 days they are excluded from the composite (shown grayed with a STALE badge). The dashboard
+never silently trades on dead data. The Eurozone ESI comes live from DBnomics; if that mirror lags
+(>150 days), it too is excluded — you can override it manually via `manualInputs.esi_override`.
+
+## Customization (all in `config.json`)
+
+- `watchlist` — tickers for the stage-4 screen (sector-relative stats need ≥2 names per sector).
+- `weights` — per-indicator weights in the Tide Score.
+- `pegBaseline` / `pegBaselineBySector` — the PEG norm used for implied targets (framework: 1.0–1.3).
+
+## Interpretation guardrails built in
+
+- Leading indicators drive bias; coincident only confirms; lagging is context — never traded on.
+- The S&P 500 is excluded from the composite; it is the **divergence detector** against it.
+- PEG targets are auto-capped at 40% growth and flagged (†) when the growth input is distorted
+  (depressed trailing EPS, hypergrowth, or sub-8% growth where PEG punishes compounders).
+- Value-trap flag: cheap vs sector **and** balance-sheet flags → verify catalysts before touching.
+
+Data sources: FRED keyless CSV, DBnomics (Eurostat EA20 ESI), Yahoo Finance via `yfinance`.
+Personal analytical tool — not investment advice.

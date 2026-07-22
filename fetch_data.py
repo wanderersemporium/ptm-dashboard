@@ -1,0 +1,958 @@
+#!/usr/bin/env python3
+"""
+PTM Quant Dashboard — data pipeline.
+
+Pulls every input of the PTM indicator framework from free, keyless sources,
+scores each leading indicator, computes the composite Tide Score / Portfolio
+Bias, runs the bottom-up quant screen on the watchlist, and writes data.json
+for the dashboard front-end.
+
+Sources:
+  - FRED keyless CSV endpoint (fredgraph.csv) for all US macro series
+  - DBnomics (Eurostat mirror) for the Eurozone Economic Sentiment Indicator
+  - config.json manualInputs for licensed series with no free feed
+    (ISM PMIs, NFIB, Caixin) — automatically staleness-weighted
+  - yfinance for watchlist fundamentals, statements, and price history
+
+Usage:  python3 fetch_data.py
+"""
+
+import json
+import math
+import ssl
+import sys
+import time
+import urllib.request
+import urllib.parse
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+try:
+    import certifi
+    SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+except ImportError:  # fall back to system default
+    SSL_CTX = ssl.create_default_context()
+
+HERE = Path(__file__).resolve().parent
+TODAY = date.today()
+
+FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={cosd}"
+DBNOMICS_ESI = ("https://api.db.nomics.world/v22/series/Eurostat/ei_bssi_m_r2/"
+                "M.BS-ESI-I.SA.EA20?observations=1&format=json")
+
+ERRORS = []
+
+
+# ---------------------------------------------------------------- utilities
+
+def log(msg):
+    print(f"[fetch] {msg}", flush=True)
+
+
+def record_error(source, exc):
+    msg = f"{source}: {type(exc).__name__}: {exc}"
+    ERRORS.append(msg)
+    log("ERROR " + msg)
+
+
+def http_get(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": "ptm-dashboard/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def fred_series(sid, cosd="2015-01-01"):
+    """Return list of (date, float) from FRED's keyless CSV endpoint."""
+    text = http_get(FRED_CSV.format(sid=sid, cosd=cosd))
+    out = []
+    for line in text.strip().splitlines()[1:]:
+        parts = line.split(",")
+        if len(parts) != 2:
+            continue
+        d, v = parts[0].strip(), parts[1].strip()
+        if v in (".", ""):
+            continue
+        try:
+            out.append((d, float(v)))
+        except ValueError:
+            continue
+    if not out:
+        raise ValueError(f"FRED {sid}: no observations parsed")
+    return out
+
+
+def weekly_downsample(series):
+    """Daily (date, value) -> last observation of each ISO week."""
+    out, cur_key = [], None
+    for d, v in series:
+        y, w, _ = date.fromisoformat(d).isocalendar()
+        key = (y, w)
+        if key == cur_key:
+            out[-1] = (d, v)
+        else:
+            out.append((d, v))
+            cur_key = key
+    return out
+
+
+def spark(series, max_points=200, digits=2):
+    """Compact {dates, values} payload for the front-end sparklines."""
+    pts = series[-max_points:]
+    return {
+        "dates": [d for d, _ in pts],
+        "values": [round(v, digits) for _, v in pts],
+    }
+
+
+def pct_change(series, back):
+    """% change vs `back` observations ago, on the latest value."""
+    if len(series) <= back:
+        return None
+    prev = series[-1 - back][1]
+    if prev == 0:
+        return None
+    return (series[-1][1] / prev - 1.0) * 100.0
+
+
+def diff_change(series, back):
+    if len(series) <= back:
+        return None
+    return series[-1][1] - series[-1 - back][1]
+
+
+def yoy_series(monthly):
+    """Monthly (date, value) -> monthly (date, YoY %) series."""
+    out = []
+    for i in range(12, len(monthly)):
+        prev = monthly[i - 12][1]
+        if prev != 0:
+            out.append((monthly[i][0], (monthly[i][1] / prev - 1.0) * 100.0))
+    return out
+
+
+def days_old(iso_date):
+    if not iso_date:
+        return None
+    try:
+        return (TODAY - date.fromisoformat(iso_date)).days
+    except ValueError:
+        return None
+
+
+def staleness(iso_date, fresh_days, half_days):
+    """Return (multiplier, staleDays, staleLabel)."""
+    age = days_old(iso_date)
+    if age is None:
+        return 0.0, None, "no data"
+    if age <= fresh_days:
+        return 1.0, age, "fresh"
+    if age <= half_days:
+        return 0.5, age, "aging"
+    return 0.0, age, "stale"
+
+
+def sig_label(signal):
+    return {1: "Bullish", 0: "Neutral", -1: "Bearish", None: "No data"}[signal]
+
+
+# ---------------------------------------------------------------- indicators
+
+def build_indicator(iid, name, weight, value, as_of, signal, rationale, sparkline,
+                    unit="", display=None, extra=None, source="FRED",
+                    fresh_days=95, half_days=150):
+    # Default freshness horizon suits live *monthly* series, judged by
+    # observation date: a monthly print can legitimately be ~90 days old just
+    # before the next release (e.g. M2 for May is current until late July).
+    # Daily series pass fresh_days=10; manual monthly entries pass 45/90.
+    mult, age, stale_label = staleness(as_of, fresh_days, half_days)
+    if signal is None:
+        mult = 0.0
+    return {
+        "id": iid,
+        "name": name,
+        "unit": unit,
+        "value": value,
+        "display": display if display is not None else (f"{value}{unit}" if value is not None else "—"),
+        "asOf": as_of,
+        "staleDays": age,
+        "staleness": stale_label,
+        "signal": signal,
+        "signalLabel": sig_label(signal),
+        "weight": weight,
+        "effectiveWeight": round(weight * mult, 3),
+        "rationale": rationale,
+        "spark": sparkline,
+        "extra": extra or {},
+        "source": source,
+    }
+
+
+def fetch_macro(cfg):
+    W = cfg["weights"]
+    manual = cfg["manualInputs"]
+    indicators = []
+    payload = {}
+
+    # ---- 1. Yield curve ---------------------------------------------------
+    try:
+        t10y2y = fred_series("T10Y2Y", "2015-01-01")
+        t10y3m = fred_series("T10Y3M", "2015-01-01")
+        v = t10y2y[-1][1]
+        v3m = t10y3m[-1][1]
+        if v >= 0.5:
+            s, why = 1, "Normal upward slope — healthy term compensation, supportive of a long bias."
+        elif v >= 0.0:
+            s, why = 0, "Flat curve — neither expansion confirmation nor inversion warning."
+        else:
+            s, why = -1, "Inverted 2s10s — bond market pricing a policy-induced slowdown; historically the most reliable recession lead."
+        if v >= 0 > v3m:
+            why += " Caution: the 3M–10Y leg is still inverted."
+        indicators.append(build_indicator(
+            "yield_curve", "Treasury Yield Curve (10Y–2Y)", W["yield_curve"],
+            round(v, 2), t10y2y[-1][0], s, why,
+            spark(weekly_downsample(t10y2y)), unit=" pp",
+            display=f"{v:+.2f} pp",
+            extra={"t10y3m": round(v3m, 2), "t10y3mDate": t10y3m[-1][0]},
+            fresh_days=10, half_days=30))
+    except Exception as e:
+        record_error("yield_curve", e)
+
+    # Curve snapshot (today vs 6m vs 1y ago) for the curve-shape panel
+    try:
+        snap = {"maturities": ["3M", "2Y", "5Y", "10Y", "30Y"], "series": []}
+        curves = {}
+        for sid in ["DGS3MO", "DGS2", "DGS5", "DGS10", "DGS30"]:
+            curves[sid] = fred_series(sid, "2024-06-01")
+        labels = [("Today", 0), ("6 months ago", 126), ("1 year ago", 252)]
+        for label, back in labels:
+            pts = []
+            for sid in ["DGS3MO", "DGS2", "DGS5", "DGS10", "DGS30"]:
+                ser = curves[sid]
+                idx = len(ser) - 1 - back
+                pts.append(round(ser[idx][1], 2) if idx >= 0 else None)
+            snap["series"].append({"label": label, "yields": pts})
+        snap["asOf"] = curves["DGS10"][-1][0]
+        payload["yieldCurveSnapshot"] = snap
+    except Exception as e:
+        record_error("yield_curve_snapshot", e)
+
+    # ---- 2. Real rates (10Y TIPS) ----------------------------------------
+    try:
+        dfii = fred_series("DFII10", "2015-01-01")
+        v = dfii[-1][1]
+        chg6m = diff_change(dfii, 126)
+        if v < 1.0:
+            s, why = 1, "Low real yields — cheap real borrowing costs and abundant system liquidity."
+        elif v <= 2.0:
+            s, why = 0, "Mid-range real yields — liquidity neither a tailwind nor a brake."
+        else:
+            s, why = -1, "High real yields — restrictive financing conditions draining liquidity from risk assets."
+        if chg6m is not None:
+            why += f" 6-month change: {chg6m:+.2f} pp."
+        indicators.append(build_indicator(
+            "real_rates", "Real Interest Rate (10Y TIPS)", W["real_rates"],
+            round(v, 2), dfii[-1][0], s, why,
+            spark(weekly_downsample(dfii)), unit="%",
+            display=f"{v:.2f}%",
+            extra={"sixMonthChange": round(chg6m, 2) if chg6m is not None else None},
+            fresh_days=10, half_days=30))
+    except Exception as e:
+        record_error("real_rates", e)
+
+    # ---- 3. M2 money supply -----------------------------------------------
+    try:
+        m2 = fred_series("M2SL", "2014-01-01")
+        yy = yoy_series(m2)
+        v = yy[-1][1]
+        mom = pct_change(m2, 1)
+        if v >= 5.0:
+            s, why = 1, "M2 expanding briskly — liquidity flowing downstream into credit and equities."
+        elif v >= 0.0:
+            s, why = 0, "Modest M2 growth — liquidity stable, neither injection nor drain."
+        else:
+            s, why = -1, "M2 contracting — liquidity draining, a headwind for CapEx and equity flows."
+        indicators.append(build_indicator(
+            "m2", "M2 Money Supply (YoY)", W["m2"],
+            round(v, 2), yy[-1][0], s, why,
+            spark(yy, max_points=60), unit="%",
+            display=f"{v:+.2f}% YoY",
+            extra={"momPct": round(mom, 2) if mom is not None else None}))
+    except Exception as e:
+        record_error("m2", e)
+
+    # ---- 4. Credit spreads --------------------------------------------------
+    try:
+        hy = fred_series("BAMLH0A0HYM2", "2015-01-01")
+        ig = fred_series("BAMLC0A0CM", "2015-01-01")
+        v = hy[-1][1]
+        chg3m = diff_change(hy, 63)
+        widening = chg3m is not None and chg3m >= 0.75
+        blowout = chg3m is not None and chg3m >= 1.0
+        if blowout or v > 5.0:
+            s, why = -1, "High-yield spreads blowing out — institutions dumping corporate credit; credit crunch / earnings-downgrade signal."
+        elif v < 3.5 and not widening:
+            s, why = 1, "Tight HY spreads — low perceived default risk; credit leads equity rallies."
+        else:
+            s, why = 0, "Spreads mid-range or widening off tight levels — watch the direction of travel."
+        indicators.append(build_indicator(
+            "credit_spreads", "HY Credit Spread (OAS)", W["credit_spreads"],
+            round(v, 2), hy[-1][0], s, why,
+            spark(weekly_downsample(hy)), unit=" pp",
+            display=f"{v:.2f} pp",
+            extra={"igOas": round(ig[-1][1], 2), "threeMonthChange": round(chg3m, 2) if chg3m is not None else None},
+            fresh_days=10, half_days=30))
+    except Exception as e:
+        record_error("credit_spreads", e)
+
+    # ---- 5. VIX -------------------------------------------------------------
+    try:
+        vix = fred_series("VIXCLS", "2015-01-01")
+        v = vix[-1][1]
+        avg10 = sum(x[1] for x in vix[-10:]) / min(10, len(vix))
+        basis = avg10
+        if basis < 20:
+            s, why = 1, "Low implied volatility — cheap downside protection, smooth market liquidity, risk-on."
+        elif basis <= 25:
+            s, why = 0, "Elevated but not panicked volatility."
+        else:
+            s, why = -1, "Volatility spike — deleveraging and market-maker liquidity withdrawal."
+        indicators.append(build_indicator(
+            "vix", "VIX (30-day implied vol)", W["vix"],
+            round(v, 2), vix[-1][0], s, why,
+            spark(weekly_downsample(vix)),
+            display=f"{v:.1f}",
+            extra={"tenDayAvg": round(avg10, 1)},
+            fresh_days=10, half_days=30))
+    except Exception as e:
+        record_error("vix", e)
+
+    # ---- 6/7. ISM PMIs (manual) ----------------------------------------------
+    def ism_signal(value, prev):
+        if value is None:
+            return None, "No data — update config.json from ismworld.org."
+        if value < 50:
+            return -1, "Sub-50 PMI — contraction; earnings growth typically rolls over 1–2 quarters later."
+        if prev is None:
+            return 0, "Above 50, but no previous month provided — add it to config.json to score acceleration."
+        if value <= prev:
+            return 0, "Above 50 but not accelerating — expansion intact, momentum flat-to-fading."
+        return 1, "Above 50 and accelerating — forward expansion; favors cyclicals, industrials, tech."
+
+    mi = manual.get("ism_manufacturing", {})
+    s, why = ism_signal(mi.get("value"), mi.get("previous"))
+    no_inv = None
+    if mi.get("newOrders") is not None and mi.get("inventories") is not None:
+        no_inv = round(mi["newOrders"] - mi["inventories"], 1)
+        why += f" New Orders − Inventories spread: {no_inv:+.1f} ({'production ramp ahead' if no_inv > 0 else 'destocking risk'})."
+    indicators.append(build_indicator(
+        "ism_manufacturing", "ISM Manufacturing PMI", W["ism_manufacturing"],
+        mi.get("value"), mi.get("asOf"), s, why, None,
+        display=f"{mi.get('value')}" if mi.get("value") is not None else "—",
+        extra={"newOrders": mi.get("newOrders"), "inventories": mi.get("inventories"),
+               "noMinusInv": no_inv, "previous": mi.get("previous")},
+        source="manual (ismworld.org)", fresh_days=45, half_days=90))
+
+    ms = manual.get("ism_services", {})
+    s, why = ism_signal(ms.get("value"), ms.get("previous"))
+    indicators.append(build_indicator(
+        "ism_services", "ISM Services PMI", W["ism_services"],
+        ms.get("value"), ms.get("asOf"), s, why, None,
+        display=f"{ms.get('value')}" if ms.get("value") is not None else "—",
+        extra={"previous": ms.get("previous")},
+        source="manual (ismworld.org)", fresh_days=45, half_days=90))
+
+    # ---- 8. Consumer expectations (ICE manual, else UMCSENT proxy) -----------
+    try:
+        ice = manual.get("umich_ice", {})
+        manual_ice = ice.get("value") is not None
+        if manual_ice:
+            # Manual entries only carry the prior month, so score the 1-month
+            # change against a monthly band (±1.5 ≈ the ±4 six-month band).
+            v, prev, as_of = ice["value"], ice.get("previous"), ice.get("asOf")
+            sparkline, src = None, "manual (sca.isr.umich.edu)"
+            chg = (v - prev) if prev is not None else None
+            up_thr, dn_thr, chg_key, chg_label = 1.5, -1.5, "oneMonthChange", "1-month change"
+        else:
+            um = fred_series("UMCSENT", "2015-01-01")
+            v, as_of = um[-1][1], um[-1][0]
+            chg = diff_change(um, 6)
+            sparkline, src = spark(um, max_points=60), "FRED UMCSENT (proxy for ICE)"
+            up_thr, dn_thr, chg_key, chg_label = 4.0, -4.0, "sixMonthChange", "6-month change"
+        if chg is None:
+            s = 0
+            why = "Level only — no trend basis yet (provide the previous month in config.json)."
+        elif chg >= up_thr:
+            s, why = 1, "Consumers expect better finances — discretionary spending and big-ticket purchases lead GDP up."
+        elif chg <= dn_thr:
+            s, why = -1, "Expectations rolling over — precautionary saving rises; consumer-facing revenue at risk (~70% of GDP)."
+        else:
+            s, why = 0, "Expectations moving sideways."
+        if chg is not None:
+            why += f" ({chg_label}: {chg:+.1f}.)"
+        indicators.append(build_indicator(
+            "consumer_expectations", "Consumer Expectations (UMich)", W["consumer_expectations"],
+            round(v, 1), as_of, s, why, sparkline,
+            display=f"{v:.1f}",
+            extra={chg_key: round(chg, 1) if chg is not None else None},
+            source=src,
+            **({"fresh_days": 45, "half_days": 90} if manual_ice else {})))
+    except Exception as e:
+        record_error("consumer_expectations", e)
+
+    # ---- 9. Building permits ---------------------------------------------------
+    try:
+        permit = fred_series("PERMIT", "2014-01-01")
+        v = permit[-1][1]
+        chg6 = pct_change(permit, 6)
+        yoy = pct_change(permit, 12)
+        if chg6 is not None and chg6 >= 3:
+            s, why = 1, "Permits trending up — leads commodities, construction labor, appliances, and mortgage volumes."
+        elif chg6 is not None and chg6 <= -3:
+            s, why = -1, "Permits rolling over — developers pulling back; housing-adjacent slowdown ahead."
+        else:
+            s, why = 0, "Permits flat — no directional housing impulse."
+        indicators.append(build_indicator(
+            "building_permits", "Building Permits (SAAR)", W["building_permits"],
+            int(v), permit[-1][0], s, why,
+            spark(permit, max_points=60, digits=0), unit="k",
+            display=f"{int(v):,}k",
+            extra={"sixMonthPct": round(chg6, 1) if chg6 is not None else None,
+                   "yoyPct": round(yoy, 1) if yoy is not None else None}))
+        payload["_permit_series"] = permit  # reused by coincident stage
+    except Exception as e:
+        record_error("building_permits", e)
+
+    # ---- 10. NFIB (manual) -------------------------------------------------------
+    nf = manual.get("nfib", {})
+    v = nf.get("value")
+    if v is None:
+        s, why = None, "No data — update config.json from nfib.com."
+    elif v >= 100:
+        s, why = 1, "Small-business optimism above 100 — hiring and CapEx plans expanding; leads national employment."
+    elif v >= 95:
+        s, why = 0, "Optimism near its long-run average (~98) — neither expansion nor retrenchment."
+    else:
+        s, why = -1, "Optimism depressed — hiring freezes and CapEx cuts signal broad slowdown."
+    indicators.append(build_indicator(
+        "nfib", "NFIB Small Business Optimism", W["nfib"],
+        v, nf.get("asOf"), s, why, None,
+        display=f"{v}" if v is not None else "—",
+        extra={"previous": nf.get("previous")},
+        source="manual (nfib.com)", fresh_days=45, half_days=90))
+
+    # ---- 11. Caixin PMI (manual) ----------------------------------------------
+    cx = manual.get("caixin_pmi", {})
+    v = cx.get("value")
+    if v is None:
+        s, why = None, "No data — update config.json from the monthly Caixin/S&P Global release."
+    elif v >= 50.5:
+        s, why = 1, "China factory activity expanding — leads industrial-metal demand and US multinational/semis revenue."
+    elif v >= 49.5:
+        s, why = 0, "China manufacturing flat."
+    else:
+        s, why = -1, "China factory contraction — global goods demand headwind."
+    indicators.append(build_indicator(
+        "caixin_pmi", "China Caixin Manufacturing PMI", W["caixin_pmi"],
+        v, cx.get("asOf"), s, why, None,
+        display=f"{v}" if v is not None else "—",
+        extra={"previous": cx.get("previous")},
+        source="manual (Caixin/S&P Global)", fresh_days=45, half_days=90))
+
+    # ---- 12. Eurozone ESI (live via DBnomics, optional override) -----------------
+    try:
+        ov = manual.get("esi_override", {})
+        manual_esi = ov.get("value") is not None
+        if manual_esi:
+            v, as_of, sparkline, src = ov["value"], ov.get("asOf"), None, "manual override"
+        else:
+            raw = json.loads(http_get(DBNOMICS_ESI))
+            doc = raw["series"]["docs"][0]
+            pairs = [(p + "-01", val) for p, val in zip(doc["period"], doc["value"])
+                     if isinstance(val, (int, float))]
+            v, as_of = pairs[-1][1], pairs[-1][0]
+            sparkline, src = spark(pairs, max_points=60, digits=1), "DBnomics / Eurostat (EA20)"
+        if v >= 100:
+            s, why = 1, "Eurozone sentiment above long-run average — favorable for US companies with EU revenue exposure."
+        elif v >= 95:
+            s, why = 0, "Eurozone sentiment below average but not depressed."
+        else:
+            s, why = -1, "Eurozone sentiment depressed — weak demand backdrop for EU-exposed revenue."
+        indicators.append(build_indicator(
+            "esi", "Eurozone Economic Sentiment (ESI)", W["esi"],
+            round(v, 1), as_of, s, why, sparkline,
+            display=f"{v:.1f}",
+            source=src,
+            **({"fresh_days": 45, "half_days": 90} if manual_esi else {})))
+    except Exception as e:
+        record_error("esi", e)
+
+    # A "live" feed whose latest observation went stale is a silent failure
+    # mode (e.g. a frozen DBnomics mirror) — surface it loudly, not just as a badge.
+    for ind in indicators:
+        live = not str(ind.get("source", "")).startswith("manual")
+        if live and ind["staleness"] == "stale":
+            ERRORS.append(f"{ind['id']}: live feed last observation {ind['asOf']} "
+                          f"({ind['staleDays']}d old) — excluded from composite; source may be frozen "
+                          "(a manual override exists in config.json)")
+
+    payload["indicators"] = indicators
+    return payload
+
+
+# ------------------------------------------------------- market vs fundamentals
+
+def fetch_spx():
+    spx_daily = fred_series("SP500", "2019-01-01")
+    values = [v for _, v in spx_daily]
+    price = values[-1]
+    ma200 = sum(values[-200:]) / min(200, len(values))
+    ret6m = pct_change(spx_daily, 126)
+    above = price > ma200
+    if above and (ret6m or 0) > 0:
+        signal = 1
+        note = "Uptrend: above the 200-day average with positive 6-month momentum — equities discounting GDP/earnings expansion ~6 months out."
+    elif not above and (ret6m or 0) < 0:
+        signal = -1
+        note = "Downtrend: below the 200-day average with negative 6-month momentum — equities discounting contraction."
+    else:
+        signal = 0
+        note = "Mixed trend — price and momentum disagree."
+    weekly = weekly_downsample(spx_daily)
+    ma_series = []
+    for i in range(len(spx_daily)):
+        if i >= 199:
+            window = values[i - 199:i + 1]
+            ma_series.append((spx_daily[i][0], sum(window) / 200.0))
+    ma_weekly = weekly_downsample(ma_series)
+    return {
+        "price": round(price, 2),
+        "asOf": spx_daily[-1][0],
+        "ma200": round(ma200, 2),
+        "sixMonthReturnPct": round(ret6m, 2) if ret6m is not None else None,
+        "aboveMa200": above,
+        "signal": signal,
+        "signalLabel": sig_label(signal),
+        "note": note,
+        "spark": spark(weekly, max_points=160),
+        "sparkMa": spark(ma_weekly, max_points=160),
+    }
+
+
+# ------------------------------------------------------------ coincident/lagging
+
+def fetch_coincident_lagging(permit_series):
+    out = {"coincident": {}, "lagging": {}}
+
+    try:
+        houst = fred_series("HOUST", "2014-01-01")
+        starts_chg3 = pct_change(houst, 3)
+        starts_yoy = pct_change(houst, 12)
+        permits_6m_ago_trend = None
+        if permit_series and len(permit_series) > 12:
+            older = permit_series[:-6]
+            permits_6m_ago_trend = pct_change(older, 6)
+        if starts_chg3 is None or permits_6m_ago_trend is None:
+            status, verdict = "Insufficient data", "neutral"
+        elif permits_6m_ago_trend > 0 and starts_chg3 > 0:
+            status = ("Permits rose 6 months ago and starts are rising now — the leading signal is translating "
+                      "into physical activity. Expansion phase confirmed.")
+            verdict = "confirming"
+        elif permits_6m_ago_trend < 0 and starts_chg3 < 0:
+            status = "Permits fell earlier and starts are falling now — contraction confirmed in real activity."
+            verdict = "contracting"
+        elif permits_6m_ago_trend > 0 and starts_chg3 <= 0:
+            status = "Permits rose earlier but starts have not followed yet — leading signal not yet confirmed."
+            verdict = "unconfirmed"
+        else:
+            status = "Permits fell earlier while starts still rising — momentum likely exhausting."
+            verdict = "exhausting"
+        out["coincident"] = {
+            "housingStarts": {
+                "value": int(houst[-1][1]),
+                "display": f"{int(houst[-1][1]):,}k",
+                "asOf": houst[-1][0],
+                "threeMonthPct": round(starts_chg3, 1) if starts_chg3 is not None else None,
+                "yoyPct": round(starts_yoy, 1) if starts_yoy is not None else None,
+                "spark": spark(houst, max_points=60, digits=0),
+            },
+            "permitsSpark": spark(permit_series, max_points=60, digits=0) if permit_series else None,
+            "confirmation": status,
+            "verdict": verdict,
+        }
+    except Exception as e:
+        record_error("housing_starts", e)
+
+    try:
+        gdp = fred_series("A191RL1Q225SBEA", "2018-01-01")
+        out["lagging"]["gdp"] = {
+            "value": gdp[-1][1],
+            "display": f"{gdp[-1][1]:+.1f}%",
+            "asOf": gdp[-1][0],
+            "recent": [{"q": d, "v": v} for d, v in gdp[-8:]],
+            "note": "Real GDP, QoQ SAAR. Historical context only — never traded on directly.",
+        }
+    except Exception as e:
+        record_error("gdp", e)
+
+    try:
+        cp = fred_series("CP", "2014-01-01")
+        cp_yoy = yoy_series(cp) if len(cp) > 12 else []
+        # CP is quarterly: YoY = 4 quarters back
+        cp_yoy_val = pct_change(cp, 4)
+        out["lagging"]["profits"] = {
+            "value": round(cp_yoy_val, 1) if cp_yoy_val is not None else None,
+            "display": f"{cp_yoy_val:+.1f}% YoY" if cp_yoy_val is not None else "—",
+            "asOf": cp[-1][0],
+            "note": "Corporate profits (BEA), trailing. Confirms what leading indicators forecast last year.",
+        }
+    except Exception as e:
+        record_error("corporate_profits", e)
+
+    try:
+        comp = fred_series("COMPUTSA", "2014-01-01")
+        comp_yoy = pct_change(comp, 12)
+        exhaustion = None
+        if permit_series:
+            permits_6m = pct_change(permit_series, 6)
+            if permits_6m is not None and comp_yoy is not None:
+                if comp_yoy > 0 and permits_6m < -3:
+                    exhaustion = ("Completions still high while permits roll over — the build-out cycle is "
+                                  "exhaustion-bound; end of the housing pipeline.")
+                elif comp_yoy < 0 and permits_6m > 3:
+                    exhaustion = "Completions falling while new permits rise — a fresh build-out cycle is starting."
+                else:
+                    exhaustion = "Pipeline balanced — no cycle-end signal from completions vs permits."
+        out["lagging"]["completions"] = {
+            "value": int(comp[-1][1]),
+            "display": f"{int(comp[-1][1]):,}k",
+            "asOf": comp[-1][0],
+            "yoyPct": round(comp_yoy, 1) if comp_yoy is not None else None,
+            "spark": spark(comp, max_points=60, digits=0),
+            "cycleNote": exhaustion,
+        }
+    except Exception as e:
+        record_error("housing_completions", e)
+
+    return out
+
+
+# ----------------------------------------------------------------- composite
+
+def compute_tide(indicators, spx):
+    scored = [i for i in indicators if i["signal"] is not None and i["effectiveWeight"] > 0]
+    total_w = sum(i["effectiveWeight"] for i in scored)
+    raw = sum(i["effectiveWeight"] * i["signal"] for i in scored)
+
+    # A composite computed over nothing is not a neutral call — say so.
+    if not total_w:
+        return {
+            "score": None,
+            "bias": "NO DATA",
+            "guidance": ("No usable leading indicators — every input is stale, missing, or failed to fetch. "
+                         "The tide cannot be assessed. Re-run fetch_data.py and update the manual entries "
+                         "in config.json before drawing any conclusion."),
+            "divergence": {"type": "no_data", "severity": "serious",
+                           "message": "Divergence check unavailable — no fundamental composite to compare the market against."},
+            "componentsUsed": 0,
+            "componentsTotal": len(indicators),
+            "excluded": [i["id"] for i in indicators],
+            "weightUsed": 0,
+        }
+
+    score = round(100.0 * raw / total_w, 1)
+
+    if score >= 40:
+        bias, guidance = "LONG / RISK-ON", ("Leading indicators broadly bullish. Long portfolio bias; favor cyclicals, "
+                                            "industrials, tech, consumer discretionary; full equity exposure.")
+    elif score >= 15:
+        bias, guidance = "LEAN LONG", ("Net-positive tide with some cross-currents. Long bias with position sizing "
+                                       "discipline; keep some defensive ballast.")
+    elif score > -15:
+        bias, guidance = "NEUTRAL / SELECTIVE", ("Mixed signals — no edge from the macro tide. Market-neutral or "
+                                                 "stock-specific exposure; let the bottom-up screen drive selection.")
+    elif score > -40:
+        bias, guidance = "DEFENSIVE / LEAN SHORT", ("Tide going out. Reduce high-beta and economically sensitive "
+                                                    "exposure; rotate toward staples, utilities; consider hedges.")
+    else:
+        bias, guidance = "SHORT / RISK-OFF", ("Leading indicators broadly bearish. Short bias or heavy hedging; "
+                                              "defensive sectors and cash.")
+
+    div = {"type": "none", "severity": "info", "message": "No strong market-vs-fundamentals divergence."}
+    ms = spx.get("signal") if spx else None
+    if ms == 1 and score <= -15:
+        div = {"type": "bearish_divergence", "severity": "critical",
+               "message": ("SEVERE MACRO DIVERGENCE — the S&P 500 is trending up while fundamental leading indicators "
+                           "deteriorate. Equity valuations are overextended and vulnerable to earnings downgrades.")}
+    elif ms == -1 and score >= 15:
+        div = {"type": "bullish_divergence", "severity": "warning",
+               "message": ("BULLISH DIVERGENCE — equities are selling off while fundamental leading indicators improve. "
+                           "Watch for a re-rating higher.")}
+    elif ms == 1 and score >= 15:
+        div = {"type": "aligned_bullish", "severity": "good",
+               "message": "ALIGNED — market trend and fundamental leading indicators both bullish; long bias validated."}
+    elif ms == -1 and score <= -15:
+        div = {"type": "aligned_bearish", "severity": "serious",
+               "message": "ALIGNED — market trend and fundamentals both bearish; defensive/short bias validated."}
+
+    excluded = [i["id"] for i in indicators if i["signal"] is None or i["effectiveWeight"] == 0]
+    return {
+        "score": score,
+        "bias": bias,
+        "guidance": guidance,
+        "divergence": div,
+        "componentsUsed": len(scored),
+        "componentsTotal": len(indicators),
+        "excluded": excluded,
+        "weightUsed": round(total_w, 2),
+    }
+
+
+# -------------------------------------------------------------------- stocks
+
+def fetch_stocks(cfg):
+    import yfinance as yf
+
+    peg_default = cfg.get("pegBaseline", 1.15)
+    peg_by_sector = cfg.get("pegBaselineBySector", {})
+    stocks = []
+
+    for ticker in cfg["watchlist"]:
+        try:
+            t = yf.Ticker(ticker)
+            info = t.info or {}
+
+            # Interest coverage from the income statement (EBIT / |interest expense|)
+            interest_coverage = None
+            try:
+                fin = t.financials
+                if fin is not None and not fin.empty:
+                    col = fin.columns[0]
+                    ebit = fin.at["EBIT", col] if "EBIT" in fin.index else None
+                    ie = fin.at["Interest Expense", col] if "Interest Expense" in fin.index else None
+                    if ebit is not None and ie is not None and not (isinstance(ie, float) and math.isnan(ie)) and ie != 0:
+                        interest_coverage = round(float(ebit) / abs(float(ie)), 1)
+            except Exception:
+                pass
+
+            hist_spark = None
+            try:
+                h = t.history(period="1y", interval="1wk")
+                if h is not None and not h.empty:
+                    closes = [(d.strftime("%Y-%m-%d"), round(float(v), 2))
+                              for d, v in h["Close"].dropna().items()]
+                    hist_spark = spark(closes, max_points=60)
+            except Exception:
+                pass
+
+            price = info.get("currentPrice") or info.get("regularMarketPrice")
+            trailing_eps = info.get("trailingEps")
+            forward_eps = info.get("forwardEps")
+            earnings_growth = info.get("earningsGrowth")
+
+            # Growth candidates for the PEG target-price formula (percent units)
+            g_eps_implied = None
+            if trailing_eps and forward_eps and trailing_eps > 0 and forward_eps > 0:
+                g_eps_implied = round((forward_eps / trailing_eps - 1.0) * 100.0, 1)
+            g_reported = round(earnings_growth * 100.0, 1) if isinstance(earnings_growth, (int, float)) else None
+
+            # Default G for the PEG target: the TRUE conservative min of the
+            # candidates (negatives included), capped at 40% — PEG linearity
+            # breaks at hypergrowth and is meaningless at non-positive growth.
+            peg_notes = []
+            cands = [g for g in (g_eps_implied, g_reported) if g is not None]
+            g_raw = min(cands) if cands else None
+            g_default = None
+            if g_raw is None:
+                peg_notes.append("No growth estimate available — PEG pricing not applicable.")
+            elif g_raw <= 0:
+                neg = "reported EPS growth" if g_reported is not None and g_reported <= 0 else "implied EPS growth"
+                peg_notes.append(f"Conservative growth candidate is negative ({neg} {g_raw:+.1f}%) — "
+                                 "no default PEG target; if you believe this is a cycle trough, set G "
+                                 "judgmentally in the calculator.")
+            else:
+                g_default = round(min(g_raw, 40.0), 1)
+                if g_raw > 40:
+                    peg_notes.append(f"Growth capped at 40% for the default target (raw {g_raw:.0f}%) — "
+                                     "PEG linearity breaks down at hypergrowth; set G judgmentally.")
+            if g_eps_implied is not None and g_reported is not None:
+                sign_flip = (g_eps_implied > 0) != (g_reported > 0)
+                big_ratio = (g_eps_implied > 0 and g_reported > 0
+                             and max(g_eps_implied, g_reported) / min(g_eps_implied, g_reported) > 3)
+                if sign_flip or big_ratio:
+                    peg_notes.append(f"Growth candidates disagree sharply (implied {g_eps_implied:+.1f}% vs "
+                                     f"reported {g_reported:+.1f}%) — trailing EPS likely distorted "
+                                     "(one-offs / cycle trough); set G manually.")
+            if g_default is not None and g_default < 8:
+                peg_notes.append("Low growth — PEG systematically penalizes mature compounders; "
+                                 "cross-check EV/EBITDA and cash yield before acting.")
+
+            sector = info.get("sector") or "Unknown"
+            peg_baseline = peg_by_sector.get(sector, peg_default)
+
+            implied_target = None
+            implied_upside = None
+            if g_default is not None and forward_eps and forward_eps > 0:
+                implied_target = round(peg_baseline * g_default * forward_eps, 2)
+                if price:
+                    implied_upside = round((implied_target / price - 1.0) * 100.0, 1)
+
+            d2e = info.get("debtToEquity")
+            cur = info.get("currentRatio")
+            flags = []
+            if interest_coverage is not None and interest_coverage < 3:
+                flags.append(f"Interest coverage {interest_coverage}× — solvency risk")
+            if isinstance(d2e, (int, float)) and d2e > 200:
+                flags.append(f"Debt/Equity {d2e:.0f}% — heavy leverage")
+            if isinstance(cur, (int, float)) and cur < 1:
+                flags.append(f"Current ratio {cur:.2f} — thin near-term liquidity")
+
+            stocks.append({
+                "ticker": ticker,
+                "name": info.get("shortName") or ticker,
+                "sector": sector,
+                "industry": info.get("industry"),
+                "price": price,
+                "marketCap": info.get("marketCap"),
+                "beta": info.get("beta"),
+                "trailingPE": info.get("trailingPE"),
+                "forwardPE": info.get("forwardPE"),
+                "pegRatio": info.get("trailingPegRatio") or info.get("pegRatio"),
+                "evToEbitda": info.get("enterpriseToEbitda"),
+                "trailingEps": trailing_eps,
+                "forwardEps": forward_eps,
+                "growthEpsImpliedPct": g_eps_implied,
+                "growthReportedPct": g_reported,
+                "growthDefaultPct": g_default,
+                "revenueGrowthPct": round(info["revenueGrowth"] * 100.0, 1) if isinstance(info.get("revenueGrowth"), (int, float)) else None,
+                "debtToEquity": d2e,
+                "currentRatio": cur,
+                "interestCoverage": interest_coverage,
+                "grossMarginPct": round(info["grossMargins"] * 100.0, 1) if isinstance(info.get("grossMargins"), (int, float)) else None,
+                "operatingMarginPct": round(info["operatingMargins"] * 100.0, 1) if isinstance(info.get("operatingMargins"), (int, float)) else None,
+                "roePct": round(info["returnOnEquity"] * 100.0, 1) if isinstance(info.get("returnOnEquity"), (int, float)) else None,
+                "fcf": info.get("freeCashflow"),
+                "analystTarget": info.get("targetMeanPrice"),
+                "analystCount": info.get("numberOfAnalystOpinions"),
+                "recommendation": info.get("recommendationKey"),
+                "pegBaseline": peg_baseline,
+                "pegNotes": peg_notes,
+                "impliedTarget": implied_target,
+                "impliedUpsidePct": implied_upside,
+                "balanceSheetFlags": flags,
+                "spark": hist_spark,
+            })
+            log(f"fetched {ticker}")
+            time.sleep(0.35)
+        except Exception as e:
+            record_error(f"stock:{ticker}", e)
+
+    # Sector aggregates + peer ranking (within the watchlist)
+    sectors = {}
+    for s in stocks:
+        sectors.setdefault(s["sector"], []).append(s)
+
+    def median(vals):
+        vals = sorted(v for v in vals if isinstance(v, (int, float)))
+        if not vals:
+            return None
+        n = len(vals)
+        return round(vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2, 2)
+
+    sector_meta = {}
+    for sec, members in sectors.items():
+        sector_meta[sec] = {
+            "count": len(members),
+            "medianForwardPE": median([m["forwardPE"] for m in members]),
+            "medianPeg": median([m["pegRatio"] for m in members]),
+            "medianEvEbitda": median([m["evToEbitda"] for m in members]),
+        }
+        for m in members:
+            med = sector_meta[sec]["medianForwardPE"]
+            if med and isinstance(m["forwardPE"], (int, float)):
+                m["fwdPeVsSectorPct"] = round((m["forwardPE"] / med - 1.0) * 100.0, 1)
+            else:
+                m["fwdPeVsSectorPct"] = None
+            # Value-trap screen: cheap vs sector + weak balance sheet
+            cheap = m["fwdPeVsSectorPct"] is not None and m["fwdPeVsSectorPct"] < -30
+            m["valueTrapRisk"] = bool(cheap and m["balanceSheetFlags"])
+
+    return stocks, sector_meta
+
+
+# ----------------------------------------------------------------------- main
+
+def clean(obj):
+    """Recursively coerce to JSON-safe plain types; NaN/Inf -> None."""
+    if isinstance(obj, dict):
+        return {str(k): clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [clean(v) for v in obj]
+    if isinstance(obj, bool) or obj is None or isinstance(obj, (int, str)):
+        return obj
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    # numpy scalars and anything else numeric-like
+    try:
+        f = float(obj)
+        if math.isfinite(f):
+            return int(f) if f.is_integer() and abs(f) < 1e15 else f
+        return None
+    except (TypeError, ValueError):
+        return str(obj)
+
+
+def main():
+    cfg = json.loads((HERE / "config.json").read_text())
+
+    log("fetching macro indicators…")
+    payload = fetch_macro(cfg)
+    permit_series = payload.pop("_permit_series", None)
+
+    log("fetching S&P 500 trend…")
+    spx = None
+    try:
+        spx = fetch_spx()
+    except Exception as e:
+        record_error("spx", e)
+
+    log("fetching coincident / lagging…")
+    cl = fetch_coincident_lagging(permit_series)
+
+    log("computing tide score…")
+    tide = compute_tide(payload["indicators"], spx or {})
+
+    log("fetching watchlist fundamentals…")
+    stocks, sector_meta = fetch_stocks(cfg)
+
+    data = {
+        "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generatedAtLocal": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "tide": tide,
+        "spx": spx,
+        "indicators": payload["indicators"],
+        "yieldCurveSnapshot": payload.get("yieldCurveSnapshot"),
+        "coincident": cl["coincident"],
+        "lagging": cl["lagging"],
+        "stocks": stocks,
+        "sectorMeta": sector_meta,
+        "config": {
+            "pegBaseline": cfg.get("pegBaseline"),
+            "pegBaselineBySector": cfg.get("pegBaselineBySector", {}),
+            "weights": {k: v for k, v in cfg["weights"].items() if not k.startswith("_")},
+        },
+        "errors": ERRORS,
+    }
+
+    cleaned = clean(data)
+    out = HERE / "data.json"
+    out.write_text(json.dumps(cleaned, indent=1, allow_nan=False))
+    # data.js mirror lets index.html work from file:// (no server needed)
+    (HERE / "data.js").write_text("window.PTM_DATA = " + json.dumps(cleaned, allow_nan=False) + ";\n")
+    log(f"wrote {out} ({out.stat().st_size / 1024:.0f} KB) + data.js, {len(ERRORS)} error(s)")
+    if ERRORS:
+        for e in ERRORS:
+            log("  ! " + e)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

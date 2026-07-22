@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PTM Quant Dashboard</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌊</text></svg>">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-left">
+    <h1>PTM Quant Dashboard</h1>
+    <span class="meta" id="generated-at"></span>
+  </div>
+  <div class="topbar-right">
+    <span class="bias-chip" id="topbar-bias"></span>
+    <button id="theme-toggle" class="ghost-btn" title="Cycle theme: auto → light → dark">◐ Auto</button>
+  </div>
+</header>
+
+<div id="load-error" class="load-error" hidden></div>
+
+<main id="main" hidden>
+
+  <!-- ============ STAGE 1 ============ -->
+  <section class="stage" id="stage1">
+    <div class="stage-head">
+      <div class="stage-num">1</div>
+      <div>
+        <h2>Macro Tide — Leading Indicators</h2>
+        <p class="stage-sub">Forward-looking, 6–12 months ahead. Is the tide coming in or going out?
+        These set the overall portfolio bias before any stock is considered.</p>
+      </div>
+    </div>
+    <div id="indicator-grid" class="card-grid"></div>
+    <div class="panel-row">
+      <div class="card wide" id="curve-panel">
+        <div class="card-title-row"><h3>Yield Curve Shape</h3><span class="src-badge live">LIVE · FRED</span></div>
+        <div id="curve-chart"></div>
+      </div>
+    </div>
+    <details class="data-table-details">
+      <summary>Data table — all leading indicators</summary>
+      <div id="indicator-table"></div>
+    </details>
+  </section>
+
+  <div class="funnel-connector" aria-hidden="true"><span>▼</span></div>
+
+  <!-- ============ STAGE 2 ============ -->
+  <section class="stage" id="stage2">
+    <div class="stage-head">
+      <div class="stage-num">2</div>
+      <div>
+        <h2>Confirmation — Coincident Activity</h2>
+        <p class="stage-sub">Moves with the economy, not ahead of it. Used strictly to verify that the
+        leading signal is translating into physical activity — never to generate new trade ideas.</p>
+      </div>
+    </div>
+    <div class="panel-row" id="coincident-row"></div>
+  </section>
+
+  <div class="funnel-connector" aria-hidden="true"><span>▼</span></div>
+
+  <!-- ============ STAGE 3 ============ -->
+  <section class="stage" id="stage3">
+    <div class="stage-head">
+      <div class="stage-num">3</div>
+      <div>
+        <h2>The Call — Portfolio Bias</h2>
+        <p class="stage-sub">The composite of every leading indicator, weighted and staleness-adjusted,
+        checked against what the equity market itself is discounting.</p>
+      </div>
+    </div>
+    <div id="divergence-banner"></div>
+    <div class="panel-row">
+      <div class="card wide" id="tide-card"></div>
+      <div class="card wide" id="spx-card"></div>
+    </div>
+    <h3 class="strip-label">Lagging context — historical record only, never traded on directly</h3>
+    <div class="panel-row" id="lagging-row"></div>
+  </section>
+
+  <div class="funnel-connector" aria-hidden="true"><span>▼</span></div>
+
+  <!-- ============ STAGE 4 ============ -->
+  <section class="stage" id="stage4">
+    <div class="stage-head">
+      <div class="stage-num">4</div>
+      <div>
+        <h2>Bottom-Up Quant Screen — Stock Selection &amp; Valuation</h2>
+        <p class="stage-sub">Sector outlier ranking, “what money likes” (premium P/E ⇢ expected growth),
+        implied PEG target prices, and balance-sheet health filtering of value traps.</p>
+      </div>
+    </div>
+    <div class="filter-row">
+      <label for="sector-filter">Sector</label>
+      <select id="sector-filter"><option value="">All sectors</option></select>
+      <span class="meta" id="screen-meta"></span>
+    </div>
+    <div class="card table-card">
+      <div class="table-scroll"><table id="stock-table"></table></div>
+    </div>
+    <div class="card" id="stock-detail" hidden></div>
+    <p class="methodology">
+      Implied target price = PEG baseline × expected EPS growth (%) × forward EPS.
+      A stock trading at a premium P/E to sector peers is priced for superior forward growth —
+      the screen flags where the live price and the growth-implied price disagree.
+      Balance-sheet ratios (interest coverage, debt/equity, current ratio) filter default-risk value traps
+      before any qualitative catalyst work.
+      † marks targets where the growth input is capped, distorted, or outside PEG's reliable range —
+      hover the value (or open the calculator) for the specific caution.
+    </p>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <p>Sources: FRED (St. Louis Fed) · DBnomics/Eurostat · Yahoo Finance via yfinance · manual entries in
+  <code>config.json</code> (ISM, NFIB, Caixin — licensed series with no free feed; stale entries are
+  auto-downweighted, then excluded). Refresh: <code>python3 fetch_data.py</code>, then reload this page.</p>
+  <p>Personal analytical tool. Nothing here is investment advice.</p>
+</footer>
+
+<div id="tooltip" class="tooltip" hidden></div>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

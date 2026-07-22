@@ -1,0 +1,49 @@
+{
+  "_readme": "User-editable config for the PTM dashboard. Edit watchlist, manual macro inputs (with asOf dates), and weights, then re-run: python3 fetch_data.py",
+
+  "watchlist": [
+    "AAPL", "MSFT", "NVDA", "AVGO", "GOOGL", "META",
+    "AMZN", "HD", "JPM", "GS", "XOM", "CVX",
+    "CAT", "DE", "UNH", "LLY", "PG", "KO"
+  ],
+
+  "pegBaseline": 1.15,
+  "pegBaselineBySector": {
+    "Technology": 1.3,
+    "Communication Services": 1.2,
+    "Consumer Cyclical": 1.1,
+    "Financial Services": 1.0,
+    "Energy": 0.9,
+    "Industrials": 1.1,
+    "Healthcare": 1.15,
+    "Consumer Defensive": 1.1
+  },
+
+  "manualInputs": {
+    "_note": "PLACEHOLDER VALUES from late 2025 — replace with the latest prints and update asOf each month. Sources: ismworld.org (ISM), nfib.com (Small Business Optimism), S&P Global / Caixin press release, sca.isr.umich.edu (Index of Consumer Expectations). Stale entries are automatically down-weighted (>45 days: half weight) or excluded (>90 days) from the composite.",
+    "ism_manufacturing": { "value": null, "newOrders": null, "inventories": null, "previous": null, "asOf": "2025-12-01" },
+    "ism_services":      { "value": null, "previous": null, "asOf": "2025-12-04" },
+    "nfib":              { "value": 98.2, "previous": 98.6, "asOf": "2025-12-09" },
+    "caixin_pmi":        { "value": null, "previous": null, "asOf": "2025-12-01" },
+    "umich_ice":         { "value": null, "previous": null, "asOf": null,
+                           "_note": "Optional. If null, the dashboard uses FRED UMCSENT (headline sentiment) as a live proxy for the Index of Consumer Expectations." },
+    "esi_override":      { "value": null, "asOf": null,
+                           "_note": "Optional. If null, Eurozone ESI is fetched live from DBnomics/Eurostat." }
+  },
+
+  "weights": {
+    "_note": "Relative weights of each leading indicator in the composite Tide Score. The S&P 500 itself is deliberately excluded — it is used as the divergence detector against the fundamental composite.",
+    "yield_curve": 1.5,
+    "credit_spreads": 1.5,
+    "ism_manufacturing": 1.25,
+    "real_rates": 1.0,
+    "ism_services": 1.0,
+    "consumer_expectations": 1.0,
+    "building_permits": 1.0,
+    "m2": 0.75,
+    "vix": 0.75,
+    "nfib": 0.75,
+    "caixin_pmi": 0.5,
+    "esi": 0.5
+  }
+}
