@@ -750,12 +750,19 @@ const COLS = [
 function renderScreen(data) {
   const sectors = [...new Set(data.stocks.map((s) => s.sector))].sort();
   const sel = $("#sector-filter");
+  if (!sectors.includes(screenState.sector)) screenState.sector = "";
+  sel.replaceChildren();
+  const all = el("option", null, "All sectors");
+  all.value = "";
+  sel.append(all);
   for (const s of sectors) {
     const o = el("option", null, s);
     o.value = s;
     sel.append(o);
   }
-  sel.addEventListener("change", () => { screenState.sector = sel.value; drawTable(data); });
+  sel.value = screenState.sector;
+  sel.onchange = () => { screenState.sector = sel.value; drawTable(data); };
+  screenState.selected = null;
   drawTable(data);
 }
 
@@ -1038,36 +1045,18 @@ function initTheme() {
   }
 }
 
-/* ================================ boot ================================ */
+/* ================================ boot & refresh ================================ */
 
-async function boot() {
-  tooltip.node = $("#tooltip");
-  initTheme();
-  let data;
-  try {
-    const resp = await fetch("data.json?t=" + Date.now());
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
-    data = await resp.json();
-  } catch (err) {
-    // file:// fallback: fetch() is blocked there, but data.js loads fine
-    if (window.PTM_DATA) {
-      data = window.PTM_DATA;
-    } else {
-      const box = $("#load-error");
-      box.hidden = false;
-      box.append(
-        el("h3", null, "Couldn't load data.json"),
-        el("p", null, "Generate the data first, then open via the local server or reopen this file:"),
-        el("pre", null, "cd ptm-dashboard\npython3 fetch_data.py\n→ open http://localhost:8742  (or re-open index.html)"),
-        el("p", "meta", String(err)),
-      );
-      return;
-    }
+function renderAll(data) {
+  for (const id of ["#indicator-grid", "#indicator-table", "#curve-chart", "#coincident-row",
+    "#divergence-banner", "#tide-card", "#spx-card", "#lagging-row"]) {
+    $(id).replaceChildren();
   }
+  const detail = $("#stock-detail");
+  detail.hidden = true;
+  detail.replaceChildren();
 
-  $("#generated-at").textContent = "data as of " + (data.generatedAtLocal || data.generatedAt) +
-    " · refresh: python3 fetch_data.py";
-  $("#main").hidden = false;
+  $("#generated-at").textContent = "data as of " + (data.generatedAtLocal || data.generatedAt);
 
   renderIndicators(data);
   renderCurve(data);
@@ -1082,6 +1071,83 @@ async function boot() {
     b.append(el("span", "b-ico", "◆"), el("span", null, "Some feeds failed on the last fetch: " + data.errors.join(" · ")));
     $("#divergence-banner").append(b);
   }
+}
+
+function initRefresh(serverless) {
+  const btn = $("#refresh-btn");
+  if (serverless) {
+    btn.disabled = true;
+    btn.title = "Live refresh needs the local server — open http://localhost:8742 instead of the file directly.";
+    return;
+  }
+  const IDLE = "↻ Refresh data";
+  btn.addEventListener("click", async () => {
+    if (btn.dataset.busy) return;
+    btn.dataset.busy = "1";
+    const main = $("#main");
+    main.classList.add("refreshing");
+    btn.textContent = "⟳ Refreshing…";
+    try {
+      const kick = await fetch("/refresh", { method: "POST" });
+      if (!kick.ok && kick.status !== 202) throw new Error("HTTP " + kick.status);
+      const t0 = Date.now();
+      let done = false;
+      while (Date.now() - t0 < 300000) {
+        await new Promise((res) => setTimeout(res, 2500));
+        btn.textContent = `⟳ Refreshing… ${Math.round((Date.now() - t0) / 1000)}s`;
+        const st = await (await fetch("/refresh/status?t=" + Date.now())).json();
+        if (!st.running) {
+          if (st.ok === false) throw new Error(st.detail || "refresh script failed");
+          const resp = await fetch("data.json?t=" + Date.now());
+          if (!resp.ok) throw new Error("HTTP " + resp.status + " reloading data.json");
+          renderAll(await resp.json());
+          done = true;
+          break;
+        }
+      }
+      if (!done) throw new Error("Timed out waiting — the fetch may still be running; reload the page in a minute.");
+    } catch (err) {
+      const b = el("div", "banner serious");
+      b.append(el("span", "b-ico", "⚠"), el("span", null, "Refresh failed: " + String(err.message || err)));
+      $("#divergence-banner").prepend(b);
+    } finally {
+      main.classList.remove("refreshing");
+      btn.textContent = IDLE;
+      delete btn.dataset.busy;
+    }
+  });
+}
+
+async function boot() {
+  tooltip.node = $("#tooltip");
+  initTheme();
+  let data;
+  let serverless = false;
+  try {
+    const resp = await fetch("data.json?t=" + Date.now());
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    data = await resp.json();
+  } catch (err) {
+    // file:// fallback: fetch() is blocked there, but data.js loads fine
+    if (window.PTM_DATA) {
+      data = window.PTM_DATA;
+      serverless = true;
+    } else {
+      const box = $("#load-error");
+      box.hidden = false;
+      box.append(
+        el("h3", null, "Couldn't load data.json"),
+        el("p", null, "Generate the data first, then open via the local server or reopen this file:"),
+        el("pre", null, "cd ptm-dashboard\npython3 fetch_data.py\n→ open http://localhost:8742  (or re-open index.html)"),
+        el("p", "meta", String(err)),
+      );
+      return;
+    }
+  }
+
+  $("#main").hidden = false;
+  renderAll(data);
+  initRefresh(serverless);
 }
 
 boot();

@@ -969,8 +969,33 @@ def clean(obj):
         return str(obj)
 
 
+def read_config():
+    """Read config.json, materializing it first if iCloud evicted it.
+
+    Documents lives in iCloud with Optimize Mac Storage: quiet files get the
+    'dataless' flag, and reading them from a launchd context can fail with
+    EDEADLK. `brctl download` forces materialization; then retry.
+    """
+    import subprocess
+    path = HERE / "config.json"
+    last = None
+    for attempt in range(5):
+        try:
+            return json.loads(path.read_text())
+        except OSError as e:
+            last = e
+            if attempt == 0:
+                try:
+                    subprocess.run(["brctl", "download", str(path)],
+                                   capture_output=True, timeout=30)
+                except Exception:
+                    pass
+            time.sleep(2)
+    raise last
+
+
 def main():
-    cfg = json.loads((HERE / "config.json").read_text())
+    cfg = read_config()
 
     log("fetching macro indicators…")
     payload = fetch_macro(cfg)
@@ -1012,10 +1037,16 @@ def main():
     }
 
     cleaned = clean(data)
+
+    def atomic_write(path, text):
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(text)
+        tmp.replace(path)  # atomic on POSIX — readers never see a partial file
+
     out = HERE / "data.json"
-    out.write_text(json.dumps(cleaned, indent=1, allow_nan=False))
+    atomic_write(out, json.dumps(cleaned, indent=1, allow_nan=False))
     # data.js mirror lets index.html work from file:// (no server needed)
-    (HERE / "data.js").write_text("window.PTM_DATA = " + json.dumps(cleaned, allow_nan=False) + ";\n")
+    atomic_write(HERE / "data.js", "window.PTM_DATA = " + json.dumps(cleaned, allow_nan=False) + ";\n")
     log(f"wrote {out} ({out.stat().st_size / 1024:.0f} KB) + data.js, {len(ERRORS)} error(s)")
     if ERRORS:
         for e in ERRORS:

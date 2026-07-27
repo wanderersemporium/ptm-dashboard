@@ -101,6 +101,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .
   border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
 }
 .ghost-btn:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.ghost-btn:disabled { opacity: .45; cursor: default; }
+/* refetch keeps the frame: hold the previous render at reduced opacity */
+#main.refreshing { opacity: .55; pointer-events: none; transition: opacity .3s ease; }
 .bias-chip {
   font-size: 12px; font-weight: 650; letter-spacing: .04em;
   padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink-2);

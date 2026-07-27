@@ -20,12 +20,20 @@ A local, self-refreshing dashboard implementing the PTM indicator framework as a
 
 ## Daily / weekly use
 
+Open **http://localhost:8742** (served permanently by the `com.jeremiah.ptm-dashboard.server`
+LaunchAgent running `serve.py`). Data refreshes itself hourly via the
+`com.jeremiah.ptm-dashboard.fetch` LaunchAgent, and the **↻ Refresh data** button in the top bar
+triggers an immediate re-pull + full in-place re-render (~30–90 s). Manual fallback:
+
 ```bash
 cd ptm-dashboard
-python3 fetch_data.py          # pulls all live data, recomputes scores → data.json
-python3 -m http.server 8742    # serve (browsers block fetch() on file://)
-# open http://localhost:8742
+python3 fetch_data.py    # pull everything, recompute scores → data.json + data.js
+python3 serve.py         # serve + /refresh endpoint on 127.0.0.1:8742
 ```
+
+Note: this folder lives in iCloud-synced Documents; `serve.py` and `fetch_data.py` automatically
+re-materialize any file iCloud evicts (`brctl download`) so the automation never trips on
+"Optimize Mac Storage".
 
 ## Monthly maintenance — manual inputs
 
