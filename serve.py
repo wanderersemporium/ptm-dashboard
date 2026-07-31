@@ -47,6 +47,24 @@ def run_refresh():
             STATE.update(running=False, finishedAt=time.time())
 
 
+def ensure_local(path, tries=8):
+    """Force an iCloud-evicted (dataless) file back onto disk before use."""
+    p = Path(path)
+    for i in range(tries):
+        try:
+            with open(p, "rb") as f:
+                f.read(1)
+            return True
+        except OSError:
+            try:
+                subprocess.run(["brctl", "download", str(p)],
+                               capture_output=True, timeout=30)
+            except Exception:
+                pass
+            time.sleep(1.5)
+    return False
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(HERE), **kwargs)
@@ -71,6 +89,10 @@ class Handler(SimpleHTTPRequestHandler):
             st["dataMtime"] = data.stat().st_mtime if data.exists() else None
             self._json(st)
             return
+        # materialize the target file first so eviction can't 500 the request
+        target = Path(self.translate_path(self.path))
+        if target.is_file():
+            ensure_local(target)
         super().do_GET()
 
     def do_POST(self):
@@ -86,21 +108,16 @@ class Handler(SimpleHTTPRequestHandler):
         self._json({"started": True})
 
 
-def materialize_all():
-    """Pre-download any iCloud-evicted (dataless) files so reads never EDEADLK."""
-    for f in HERE.iterdir():
-        if f.is_file():
-            try:
-                with open(f, "rb") as fh:
-                    fh.read(1)
-            except OSError:
-                try:
-                    subprocess.run(["brctl", "download", str(f)],
-                                   capture_output=True, timeout=30)
-                except Exception:
-                    pass
+def keep_warm():
+    """Touch every file periodically so iCloud never evicts them mid-flight
+    (recently-read files aren't candidates for Optimize Mac Storage eviction)."""
+    while True:
+        for f in HERE.iterdir():
+            if f.is_file():
+                ensure_local(f, tries=3)
+        time.sleep(600)
 
 
 if __name__ == "__main__":
-    threading.Thread(target=materialize_all, daemon=True).start()
+    threading.Thread(target=keep_warm, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
