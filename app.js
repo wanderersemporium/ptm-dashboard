@@ -1332,7 +1332,8 @@ function initRefresh(serverless) {
     btn.disabled = true;
     btn.title = onLocalServer
       ? "Live refresh needs the local server — open http://localhost:8742 instead of the file directly."
-      : "This is a published snapshot — live refresh runs on the Mac at http://localhost:8742 (auto-updates hourly there).";
+      : "This page refreshes itself automatically every morning (~6:30am ET) — no manual refresh needed.";
+    btn.textContent = onLocalServer ? btn.textContent : "↻ Auto-updates daily";
     return;
   }
   const IDLE = "↻ Refresh data";

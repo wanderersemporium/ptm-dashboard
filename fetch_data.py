@@ -1302,7 +1302,7 @@ def main():
 
     data = {
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "generatedAtLocal": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "generatedAtLocal": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z"),
         "tide": tide,
         "spx": spx,
         "indicators": payload["indicators"],

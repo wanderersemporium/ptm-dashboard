@@ -8,13 +8,16 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write   # daily vintage commit (also keeps the schedule from auto-disabling)
   pages: write
   id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: false
+
+env:
+  TZ: America/New_York   # timestamps in market time
 
 jobs:
   build-and-deploy:
@@ -45,8 +48,6 @@ jobs:
           touch site/.nojekyll
 
       - uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -54,3 +55,16 @@ jobs:
 
       - id: deployment
         uses: actions/deploy-pages@v4
+
+      # GitHub disables scheduled workflows on public repos after 60 days with
+      # no commits. A small daily commit keeps the schedule alive forever and
+      # accumulates true point-in-time readings for future backtests.
+      - name: Record today's point-in-time vintage
+        if: github.event_name != 'push'
+        run: |
+          python scripts/record_vintage.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vintages.jsonl
+          git commit -m "Daily vintage $(date +%F)" || exit 0
+          git pull --rebase --quiet && git push
