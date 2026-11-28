@@ -1,5 +1,14 @@
 # PTM Quant Dashboard
 
+**Public, auto-updating link: https://wanderersemporium.github.io/ptm-dashboard/**
+
+A GitHub Actions job (`.github/workflows/deploy.yml`) re-pulls every data source in the cloud each
+morning at ~6:30am ET, recomputes all scores and the history snapshots, and redeploys the page to
+GitHub Pages — no computer needs to be on. Each scheduled run also appends that day's exact readings
+to `vintages.jsonl` (a true point-in-time record for future backtests), and that daily commit keeps
+GitHub from auto-disabling the schedule after 60 idle days. Trigger an off-schedule refresh from the
+repo's Actions tab → "Refresh data & deploy to Pages" → Run workflow.
+
 A local, self-refreshing dashboard implementing the PTM indicator framework as a four-stage funnel:
 
 1. **Macro Tide — Leading indicators** (yield curve, real rates, M2, credit spreads, VIX, ISM PMIs,
