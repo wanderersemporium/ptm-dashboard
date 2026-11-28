@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <title>PTM Quant Dashboard</title>
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=3">
 <header class="topbar">
   <div class="topbar-left">
     <h1>PTM Quant Dashboard</h1>
@@ -16,6 +16,14 @@
 <div id="load-error" class="load-error" hidden></div>
 
 <main id="main" hidden>
+
+  <div class="filter-row history-bar" id="history-bar" hidden>
+    <label for="history-slider">⏱ History</label>
+    <input type="range" id="history-slider" step="1">
+    <span class="history-date" id="history-date"></span>
+    <button id="history-today" class="ghost-btn" hidden>↩ Back to today</button>
+  </div>
+  <div id="history-note"></div>
 
   <!-- ============ STAGE 1 ============ -->
   <section class="stage" id="stage1">
@@ -72,6 +80,13 @@
       <div class="card wide" id="tide-card"></div>
       <div class="card wide" id="spx-card"></div>
     </div>
+    <div class="panel-row">
+      <div class="card wide" id="tide-history-card" hidden>
+        <div class="card-title-row"><h3>Tide Score history vs the S&amp;P 500 — the backtest at a glance</h3><span class="src-badge live">WEEKLY · SINCE 2018</span></div>
+        <div id="tide-history"></div>
+        <p class="tile-note">Click either chart (or drag the History lever above) to jump the whole dashboard to that date. Score troughs preceding S&amp;P drawdowns are the framework working; troughs the market ignored are its misses.</p>
+      </div>
+    </div>
     <h3 class="strip-label">Lagging context — historical record only, never traded on directly</h3>
     <div class="panel-row" id="lagging-row"></div>
   </section>
@@ -122,5 +137,5 @@
 </footer>
 
 <div id="tooltip" class="tooltip" hidden></div>
-<script src="data.js"></script>
-<script src="app.js"></script>
+<script src="data.js?v=3"></script>
+<script src="app.js?v=3"></script>

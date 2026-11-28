@@ -199,6 +199,29 @@ main { max-width: 1240px; margin: 0 auto; padding: 26px 22px 60px; }
 .data-table-details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; padding: 6px 2px; }
 .data-table-details table { margin-top: 8px; }
 
+/* ---------- history mode ---------- */
+.history-bar {
+  position: sticky; top: 52px; z-index: 20;
+  background: color-mix(in srgb, var(--page) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 8px 14px; margin: 0 0 14px;
+}
+.history-bar input[type="range"] { flex: 1; min-width: 160px; accent-color: var(--series-1); }
+.history-date { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 90px; }
+.history-dim { opacity: .35; pointer-events: none; }
+.fwd-panel {
+  margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+  background: color-mix(in srgb, var(--series-1) 6%, transparent);
+}
+.fwd-panel .tile-label { margin-bottom: 6px; }
+.fwd-returns { display: flex; gap: 18px; flex-wrap: wrap; }
+.fwd-returns .fr { text-align: left; }
+.fwd-returns .fr .k { display: block; font-size: 11px; color: var(--muted); letter-spacing: .04em; }
+.fwd-returns .fr .v { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.fwd-returns .fr .v.up { color: var(--delta-good); }
+.fwd-returns .fr .v.down { color: var(--critical); }
+
 /* ---------- banners ---------- */
 .banner {
   display: flex; gap: 10px; align-items: flex-start;

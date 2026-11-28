@@ -72,6 +72,12 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):  # keep server.log quiet
         pass
 
+    def end_headers(self):
+        # always revalidate — heuristic browser caching otherwise serves stale
+        # css/js/data after updates
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def _json(self, obj, code=200):
         body = json.dumps(obj).encode()
         self.send_response(code)

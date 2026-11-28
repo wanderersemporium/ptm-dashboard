@@ -59,6 +59,17 @@ never silently trades on dead data. The Eurozone ESI comes live from DBnomics; i
 - `weights` — per-indicator weights in the Tide Score.
 - `pegBaseline` / `pegBaselineBySector` — the PEG norm used for implied targets (framework: 1.0–1.3).
 
+## History mode (backtesting)
+
+The **⏱ History lever** (and clicks on the Tide-history chart) rebuild stages 1–3 as of any week
+back to March 2018: indicator values and signals, the Tide Score, bias, divergence check, yield-curve
+shape, and S&P trend, plus a **"What happened next"** panel showing the S&P's forward 1/3/6/12-month
+returns from that date — the scoreboard for each historical bias call. Caveats, shown in the UI:
+reconstructions use today's *revised* FRED series, not point-in-time vintages (market-price series
+don't revise; M2/permits/sentiment revise modestly); manual indicators have no stored history;
+credit spreads only enter from late 2023 (FRED licenses 3 trailing years of the ICE BofA series);
+weights renormalize over what's available. Stage 4 and the lagging strip always show current data.
+
 ## Interpretation guardrails built in
 
 - Leading indicators drive bias; coincident only confirms; lagging is context — never traded on.

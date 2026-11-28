@@ -17,6 +17,7 @@ Sources:
 Usage:  python3 fetch_data.py
 """
 
+import bisect
 import json
 import math
 import ssl
@@ -24,7 +25,7 @@ import sys
 import time
 import urllib.request
 import urllib.parse
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -55,10 +56,18 @@ def record_error(source, exc):
     log("ERROR " + msg)
 
 
-def http_get(url, timeout=30):
+def http_get(url, timeout=30, retries=2):
     req = urllib.request.Request(url, headers={"User-Agent": "ptm-dashboard/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except Exception as e:  # transient slowness/timeouts — back off and retry
+            last = e
+            if attempt < retries:
+                time.sleep(3 * (attempt + 1))
+    raise last
 
 
 def fred_series(sid, cosd="2015-01-01"):
@@ -191,7 +200,7 @@ def fetch_macro(cfg):
     W = cfg["weights"]
     manual = cfg["manualInputs"]
     indicators = []
-    payload = {}
+    payload = {"_raw": {}}
 
     # ---- 1. Yield curve ---------------------------------------------------
     try:
@@ -207,10 +216,11 @@ def fetch_macro(cfg):
             s, why = -1, "Inverted 2s10s — bond market pricing a policy-induced slowdown; historically the most reliable recession lead."
         if v >= 0 > v3m:
             why += " Caution: the 3M–10Y leg is still inverted."
+        payload["_raw"]["t10y2y"] = t10y2y
         indicators.append(build_indicator(
             "yield_curve", "Treasury Yield Curve (10Y–2Y)", W["yield_curve"],
             round(v, 2), t10y2y[-1][0], s, why,
-            spark(weekly_downsample(t10y2y)), unit=" pp",
+            spark(weekly_downsample(t10y2y), max_points=470), unit=" pp",
             display=f"{v:+.2f} pp",
             extra={"t10y3m": round(v3m, 2), "t10y3mDate": t10y3m[-1][0]},
             fresh_days=10, half_days=30))
@@ -222,7 +232,8 @@ def fetch_macro(cfg):
         snap = {"maturities": ["3M", "2Y", "5Y", "10Y", "30Y"], "series": []}
         curves = {}
         for sid in ["DGS3MO", "DGS2", "DGS5", "DGS10", "DGS30"]:
-            curves[sid] = fred_series(sid, "2024-06-01")
+            curves[sid] = fred_series(sid, "2015-01-01")
+        payload["_raw"]["dgs"] = curves
         labels = [("Today", 0), ("6 months ago", 126), ("1 year ago", 252)]
         for label, back in labels:
             pts = []
@@ -249,10 +260,11 @@ def fetch_macro(cfg):
             s, why = -1, "High real yields — restrictive financing conditions draining liquidity from risk assets."
         if chg6m is not None:
             why += f" 6-month change: {chg6m:+.2f} pp."
+        payload["_raw"]["dfii10"] = dfii
         indicators.append(build_indicator(
             "real_rates", "Real Interest Rate (10Y TIPS)", W["real_rates"],
             round(v, 2), dfii[-1][0], s, why,
-            spark(weekly_downsample(dfii)), unit="%",
+            spark(weekly_downsample(dfii), max_points=470), unit="%",
             display=f"{v:.2f}%",
             extra={"sixMonthChange": round(chg6m, 2) if chg6m is not None else None},
             fresh_days=10, half_days=30))
@@ -271,10 +283,11 @@ def fetch_macro(cfg):
             s, why = 0, "Modest M2 growth — liquidity stable, neither injection nor drain."
         else:
             s, why = -1, "M2 contracting — liquidity draining, a headwind for CapEx and equity flows."
+        payload["_raw"]["m2"] = m2
         indicators.append(build_indicator(
             "m2", "M2 Money Supply (YoY)", W["m2"],
             round(v, 2), yy[-1][0], s, why,
-            spark(yy, max_points=60), unit="%",
+            spark(yy, max_points=130), unit="%",
             display=f"{v:+.2f}% YoY",
             extra={"momPct": round(mom, 2) if mom is not None else None}))
     except Exception as e:
@@ -294,10 +307,11 @@ def fetch_macro(cfg):
             s, why = 1, "Tight HY spreads — low perceived default risk; credit leads equity rallies."
         else:
             s, why = 0, "Spreads mid-range or widening off tight levels — watch the direction of travel."
+        payload["_raw"]["hy"] = hy
         indicators.append(build_indicator(
             "credit_spreads", "HY Credit Spread (OAS)", W["credit_spreads"],
             round(v, 2), hy[-1][0], s, why,
-            spark(weekly_downsample(hy)), unit=" pp",
+            spark(weekly_downsample(hy), max_points=470), unit=" pp",
             display=f"{v:.2f} pp",
             extra={"igOas": round(ig[-1][1], 2), "threeMonthChange": round(chg3m, 2) if chg3m is not None else None},
             fresh_days=10, half_days=30))
@@ -316,10 +330,11 @@ def fetch_macro(cfg):
             s, why = 0, "Elevated but not panicked volatility."
         else:
             s, why = -1, "Volatility spike — deleveraging and market-maker liquidity withdrawal."
+        payload["_raw"]["vix"] = vix
         indicators.append(build_indicator(
             "vix", "VIX (30-day implied vol)", W["vix"],
             round(v, 2), vix[-1][0], s, why,
-            spark(weekly_downsample(vix)),
+            spark(weekly_downsample(vix), max_points=470),
             display=f"{v:.1f}",
             extra={"tenDayAvg": round(avg10, 1)},
             fresh_days=10, half_days=30))
@@ -374,9 +389,10 @@ def fetch_macro(cfg):
             up_thr, dn_thr, chg_key, chg_label = 1.5, -1.5, "oneMonthChange", "1-month change"
         else:
             um = fred_series("UMCSENT", "2015-01-01")
+            payload["_raw"]["umcsent"] = um
             v, as_of = um[-1][1], um[-1][0]
             chg = diff_change(um, 6)
-            sparkline, src = spark(um, max_points=60), "FRED UMCSENT (proxy for ICE)"
+            sparkline, src = spark(um, max_points=130), "FRED UMCSENT (proxy for ICE)"
             up_thr, dn_thr, chg_key, chg_label = 4.0, -4.0, "sixMonthChange", "6-month change"
         if chg is None:
             s = 0
@@ -411,10 +427,11 @@ def fetch_macro(cfg):
             s, why = -1, "Permits rolling over — developers pulling back; housing-adjacent slowdown ahead."
         else:
             s, why = 0, "Permits flat — no directional housing impulse."
+        payload["_raw"]["permit"] = permit
         indicators.append(build_indicator(
             "building_permits", "Building Permits (SAAR)", W["building_permits"],
             int(v), permit[-1][0], s, why,
-            spark(permit, max_points=60, digits=0), unit="k",
+            spark(permit, max_points=130, digits=0), unit="k",
             display=f"{int(v):,}k",
             extra={"sixMonthPct": round(chg6, 1) if chg6 is not None else None,
                    "yoyPct": round(yoy, 1) if yoy is not None else None}))
@@ -502,7 +519,8 @@ def fetch_macro(cfg):
 # ------------------------------------------------------- market vs fundamentals
 
 def fetch_spx():
-    spx_daily = fred_series("SP500", "2019-01-01")
+    # FRED serves at most the trailing 10 years of SP500 — ask for it all
+    spx_daily = fred_series("SP500", "2015-01-01")
     values = [v for _, v in spx_daily]
     price = values[-1]
     ma200 = sum(values[-200:]) / min(200, len(values))
@@ -533,8 +551,9 @@ def fetch_spx():
         "signal": signal,
         "signalLabel": sig_label(signal),
         "note": note,
-        "spark": spark(weekly, max_points=160),
-        "sparkMa": spark(ma_weekly, max_points=160),
+        "spark": spark(weekly, max_points=520),
+        "sparkMa": spark(ma_weekly, max_points=520),
+        "_series": spx_daily,
     }
 
 
@@ -573,9 +592,9 @@ def fetch_coincident_lagging(permit_series):
                 "asOf": houst[-1][0],
                 "threeMonthPct": round(starts_chg3, 1) if starts_chg3 is not None else None,
                 "yoyPct": round(starts_yoy, 1) if starts_yoy is not None else None,
-                "spark": spark(houst, max_points=60, digits=0),
+                "spark": spark(houst, max_points=130, digits=0),
             },
-            "permitsSpark": spark(permit_series, max_points=60, digits=0) if permit_series else None,
+            "permitsSpark": spark(permit_series, max_points=130, digits=0) if permit_series else None,
             "confirmation": status,
             "verdict": verdict,
         }
@@ -634,6 +653,229 @@ def fetch_coincident_lagging(permit_series):
         record_error("housing_completions", e)
 
     return out
+
+
+# ----------------------------------------------------------- history engine
+
+BIAS_BANDS = ["LONG / RISK-ON", "LEAN LONG", "NEUTRAL / SELECTIVE",
+              "DEFENSIVE / LEAN SHORT", "SHORT / RISK-OFF"]
+DIV_TYPES = ["none", "bearish_divergence", "bullish_divergence",
+             "aligned_bullish", "aligned_bearish"]
+HISTORY_IDS = ["yield_curve", "real_rates", "m2", "credit_spreads",
+               "vix", "consumer_expectations", "building_permits"]
+
+
+def bias_index(score):
+    if score >= 40:
+        return 0
+    if score >= 15:
+        return 1
+    if score > -15:
+        return 2
+    if score > -40:
+        return 3
+    return 4
+
+
+def div_index(market_sig, score):
+    if market_sig == 1 and score <= -15:
+        return 1
+    if market_sig == -1 and score >= 15:
+        return 2
+    if market_sig == 1 and score >= 15:
+        return 3
+    if market_sig == -1 and score <= -15:
+        return 4
+    return 0
+
+
+# Pure scorers — same thresholds as the live indicator builders above. The
+# consistency check in main() compares the two paths on every run, so a change
+# to one without the other surfaces as a visible warning in the dashboard.
+def sig_yield_curve(v):
+    return 1 if v >= 0.5 else (0 if v >= 0 else -1)
+
+
+def sig_real_rate(v):
+    return 1 if v < 1.0 else (0 if v <= 2.0 else -1)
+
+
+def sig_m2(yoy):
+    return 1 if yoy >= 5.0 else (0 if yoy >= 0.0 else -1)
+
+
+def sig_credit(v, chg3m):
+    widening = chg3m is not None and chg3m >= 0.75
+    blowout = chg3m is not None and chg3m >= 1.0
+    if blowout or v > 5.0:
+        return -1
+    if v < 3.5 and not widening:
+        return 1
+    return 0
+
+
+def sig_vix(avg10):
+    return 1 if avg10 < 20 else (0 if avg10 <= 25 else -1)
+
+
+def sig_ice(chg6):
+    if chg6 is None:
+        return 0
+    return 1 if chg6 >= 4 else (-1 if chg6 <= -4 else 0)
+
+
+def sig_permits(chg6pct):
+    if chg6pct is None:
+        return 0
+    return 1 if chg6pct >= 3 else (-1 if chg6pct <= -3 else 0)
+
+
+def sig_spx(above, ret6m):
+    if above and (ret6m or 0) > 0:
+        return 1
+    if not above and (ret6m or 0) < 0:
+        return -1
+    return 0
+
+
+class SIdx:
+    """As-of lookup over a sorted (iso_date, value) series."""
+
+    def __init__(self, series):
+        self.dates = [d for d, _ in series]
+        self.vals = [v for _, v in series]
+
+    def pos(self, d):
+        return bisect.bisect_right(self.dates, d) - 1
+
+    def at(self, d):
+        i = self.pos(d)
+        return self.vals[i] if i >= 0 else None
+
+
+def compute_history(raw, spx_series, weights):
+    """Weekly as-of reconstruction of the live-indicator composite.
+
+    Uses today's (revised) series, truncated at each date — not true
+    point-in-time vintages. Market-price series (curve, spreads, VIX, S&P)
+    don't revise; M2/permits/sentiment revise modestly.
+    """
+    if not spx_series or len(spx_series) < 330:
+        return None
+    idx = {k: SIdx(v) for k, v in raw.items() if k != "dgs" and v}
+    spx = SIdx(spx_series)
+    dgs = {k: SIdx(v) for k, v in raw.get("dgs", {}).items()}
+
+    # first date where the S&P signal is computable (200d MA + 6m return)
+    first_valid = max(date.fromisoformat(spx.dates[325]), date(2018, 1, 1))
+    # first Friday on/after first_valid
+    d = first_valid + timedelta(days=(4 - first_valid.weekday()) % 7)
+    last = date.fromisoformat(spx.dates[-1])
+
+    grid = []
+    while d <= last:
+        grid.append(d.isoformat())
+        d += timedelta(days=7)
+    if grid and grid[-1] != spx.dates[-1]:
+        grid.append(spx.dates[-1])
+
+    def curve_at(day_iso):
+        out = []
+        day = date.fromisoformat(day_iso)
+        for back in (0, 182, 365):
+            ref = (day - timedelta(days=back)).isoformat()
+            pts = []
+            for sid in ("DGS3MO", "DGS2", "DGS5", "DGS10", "DGS30"):
+                v = dgs[sid].at(ref) if sid in dgs else None
+                pts.append(round(v, 2) if v is not None else None)
+            out.append(pts)
+        return out
+
+    rows = []
+    for day in grid:
+        vals, sigs = {}, {}
+
+        v = idx["t10y2y"].at(day) if "t10y2y" in idx else None
+        if v is not None:
+            vals["yield_curve"], sigs["yield_curve"] = round(v, 2), sig_yield_curve(v)
+
+        v = idx["dfii10"].at(day) if "dfii10" in idx else None
+        if v is not None:
+            vals["real_rates"], sigs["real_rates"] = round(v, 2), sig_real_rate(v)
+
+        if "m2" in idx:
+            i = idx["m2"].pos(day)
+            if i >= 12 and idx["m2"].vals[i - 12] != 0:
+                yoy = (idx["m2"].vals[i] / idx["m2"].vals[i - 12] - 1.0) * 100.0
+                vals["m2"], sigs["m2"] = round(yoy, 2), sig_m2(yoy)
+
+        if "hy" in idx:
+            i = idx["hy"].pos(day)
+            if i >= 0:
+                v = idx["hy"].vals[i]
+                chg3m = v - idx["hy"].vals[i - 63] if i >= 63 else None
+                vals["credit_spreads"], sigs["credit_spreads"] = round(v, 2), sig_credit(v, chg3m)
+
+        if "vix" in idx:
+            i = idx["vix"].pos(day)
+            if i >= 9:
+                avg10 = sum(idx["vix"].vals[i - 9:i + 1]) / 10.0
+                vals["vix"], sigs["vix"] = round(idx["vix"].vals[i], 2), sig_vix(avg10)
+
+        if "umcsent" in idx:
+            i = idx["umcsent"].pos(day)
+            if i >= 6:
+                chg6 = idx["umcsent"].vals[i] - idx["umcsent"].vals[i - 6]
+                vals["consumer_expectations"] = round(idx["umcsent"].vals[i], 1)
+                sigs["consumer_expectations"] = sig_ice(chg6)
+
+        if "permit" in idx:
+            i = idx["permit"].pos(day)
+            if i >= 6 and idx["permit"].vals[i - 6] != 0:
+                chg6 = (idx["permit"].vals[i] / idx["permit"].vals[i - 6] - 1.0) * 100.0
+                vals["building_permits"] = round(idx["permit"].vals[i])
+                sigs["building_permits"] = sig_permits(chg6)
+
+        total_w = sum(weights[k] for k in sigs)
+        if not total_w:
+            continue
+        score = round(100.0 * sum(weights[k] * sigs[k] for k in sigs) / total_w, 1)
+
+        si = spx.pos(day)
+        price = spx.vals[si]
+        ma200 = sum(spx.vals[si - 199:si + 1]) / 200.0
+        ret6m = (price / spx.vals[si - 126] - 1.0) * 100.0 if si >= 126 else None
+        ms = sig_spx(price > ma200, ret6m)
+
+        def fwd(k):
+            j = si + k
+            return round((spx.vals[j] / price - 1.0) * 100.0, 1) if j < len(spx.vals) else None
+
+        rows.append({
+            "d": day,
+            "s": score,
+            "b": bias_index(score),
+            "dv": div_index(ms, score),
+            "v": {k: vals[k] for k in HISTORY_IDS if k in vals},
+            "g": {k: sigs[k] for k in HISTORY_IDS if k in sigs},
+            "x": [round(price, 2), round(ma200, 2),
+                  round(ret6m, 2) if ret6m is not None else None, ms],
+            "f": [fwd(21), fwd(63), fwd(126), fwd(252)],
+            "c": curve_at(day),
+        })
+
+    return {
+        "biasLabels": BIAS_BANDS,
+        "divTypes": DIV_TYPES,
+        "ids": HISTORY_IDS,
+        "note": ("Reconstructed from today's (revised) FRED series truncated at each date — "
+                 "not point-in-time vintages. Manual indicators (ISM, NFIB, Caixin, ESI) "
+                 "have no stored history and are excluded from historical composites. "
+                 "Credit spreads enter the history only from late 2023: FRED serves just "
+                 "3 trailing years of the licensed ICE BofA series. Weights renormalize "
+                 "over whatever is available at each date."),
+        "rows": rows,
+    }
 
 
 # ----------------------------------------------------------------- composite
@@ -1014,8 +1256,38 @@ def main():
     log("computing tide score…")
     tide = compute_tide(payload["indicators"], spx or {})
 
-    log("fetching watchlist fundamentals…")
-    stocks, sector_meta = fetch_stocks(cfg)
+    log("computing history snapshots…")
+    history = None
+    raw = payload.pop("_raw", {})
+    spx_series = (spx or {}).pop("_series", None)
+    try:
+        if permit_series:
+            raw.setdefault("permit", permit_series)
+        w = {k: v for k, v in cfg["weights"].items() if not k.startswith("_")}
+        history = compute_history(raw, spx_series, w)
+        if history and history["rows"]:
+            log(f"history: {len(history['rows'])} weekly snapshots from {history['rows'][0]['d']}")
+            # consistency self-check: the snapshot engine's latest signals must
+            # match the live scoring path, or the two have drifted
+            last = history["rows"][-1]
+            live = {i["id"]: i["signal"] for i in payload["indicators"]}
+            for k in HISTORY_IDS:
+                if k in last["g"] and live.get(k) is not None and last["g"][k] != live[k]:
+                    ERRORS.append(f"history consistency: {k} snapshot signal {last['g'][k]} "
+                                  f"!= live signal {live[k]} — scorer drift, fix fetch_data.py")
+    except Exception as e:
+        record_error("history", e)
+
+    if __import__("os").environ.get("PTM_SKIP_STOCKS"):
+        log("PTM_SKIP_STOCKS set — reusing previous stock data")
+        try:
+            prev = json.loads((HERE / "data.json").read_text())
+            stocks, sector_meta = prev.get("stocks", []), prev.get("sectorMeta", {})
+        except Exception:
+            stocks, sector_meta = [], {}
+    else:
+        log("fetching watchlist fundamentals…")
+        stocks, sector_meta = fetch_stocks(cfg)
 
     data = {
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1028,6 +1300,7 @@ def main():
         "lagging": cl["lagging"],
         "stocks": stocks,
         "sectorMeta": sector_meta,
+        "history": history,
         "config": {
             "pegBaseline": cfg.get("pegBaseline"),
             "pegBaselineBySector": cfg.get("pegBaselineBySector", {}),
@@ -1044,7 +1317,7 @@ def main():
         tmp.replace(path)  # atomic on POSIX — readers never see a partial file
 
     out = HERE / "data.json"
-    atomic_write(out, json.dumps(cleaned, indent=1, allow_nan=False))
+    atomic_write(out, json.dumps(cleaned, separators=(",", ":"), allow_nan=False))
     # data.js mirror lets index.html work from file:// (no server needed)
     atomic_write(HERE / "data.js", "window.PTM_DATA = " + json.dumps(cleaned, allow_nan=False) + ";\n")
     log(f"wrote {out} ({out.stat().st_size / 1024:.0f} KB) + data.js, {len(ERRORS)} error(s)")

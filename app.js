@@ -203,6 +203,19 @@ function lineChart(container, series, opts = {}) {
       }
     });
 
+    if (isNum(opts.markIndex)) {
+      const mi = Math.max(0, Math.min(xKeys.length - 1, opts.markIndex));
+      const mk = svgEl("line", { x1: x(mi), x2: x(mi), y1: padT, y2: H - padB, stroke: "var(--serious)", "stroke-width": 1.5 });
+      svg.append(mk);
+    }
+    if (opts.onPick) {
+      svg.style.cursor = "pointer";
+      svg.addEventListener("click", (ev) => {
+        const rect = wrap.getBoundingClientRect();
+        const i = Math.round(((ev.clientX - rect.left - padL) / (W - padL - padR)) * (xKeys.length - 1));
+        opts.onPick(Math.max(0, Math.min(xKeys.length - 1, i)));
+      });
+    }
     const cross = svgEl("line", { y1: padT, y2: H - padB, stroke: "var(--baseline)", "stroke-width": 1, visibility: "hidden" });
     svg.append(cross);
     const focusDots = series.map((s) => {
@@ -443,6 +456,11 @@ function sigChip(signal, label) {
 }
 
 function srcBadge(ind) {
+  if (ind.noHistory) {
+    const b = el("span", "src-badge stale", "NO HISTORY");
+    b.title = "Manual-entry indicator — no stored historical record";
+    return b;
+  }
   const live = /FRED|DBnomics|Eurostat|yfinance/i.test(ind.source || "");
   let cls = live ? "live" : "manual";
   let text = live ? "LIVE" : "MANUAL";
@@ -536,10 +554,10 @@ function renderCurve(data) {
   const snap = data.yieldCurveSnapshot;
   const panel = $("#curve-chart");
   if (!snap) { panel.append(el("div", "meta", "curve snapshot unavailable")); return; }
-  const colors = { "Today": "var(--ord-3)", "6 months ago": "var(--ord-2)", "1 year ago": "var(--ord-1)" };
-  const series = [...snap.series].reverse().map((s) => ({
-    label: s.label, color: colors[s.label] || "var(--muted)", values: s.yields, dates: snap.maturities,
-  }));
+  const palette = ["var(--ord-3)", "var(--ord-2)", "var(--ord-1)"]; // newest darkest-emphasis
+  const series = snap.series.map((s, i) => ({
+    label: s.label, color: palette[i] || "var(--muted)", values: s.yields, dates: snap.maturities,
+  })).reverse();
   lineChart(panel, series, {
     height: 170, categories: snap.maturities, legend: true,
     yFmt: (v) => fmt.fix(v, 1) + "%", yTooltipFmt: (v) => fmt.fix(v, 2) + "%",
@@ -634,6 +652,22 @@ function renderTide(data) {
   if (t.excluded && t.excluded.length) noteBits.push("excluded as stale/no-data: " + t.excluded.join(", "));
   card.append(el("div", "meta", noteBits.join(" · ")));
 
+  // backtest scoreboard: forward S&P returns from the viewed date
+  if (t._fwd) {
+    const p = el("div", "fwd-panel");
+    p.append(el("div", "tile-label", "What happened next — S&P 500 from " + t._fwdDate));
+    const rowEl = el("div", "fwd-returns");
+    [["+1 month", t._fwd[0]], ["+3 months", t._fwd[1]], ["+6 months", t._fwd[2]], ["+12 months", t._fwd[3]]].forEach(([k, v]) => {
+      const fr = el("div", "fr");
+      fr.append(el("span", "k", k));
+      fr.append(el("span", "v " + (isNum(v) ? (v >= 0 ? "up" : "down") : ""), isNum(v) ? fmt.signed(v, 1, "%") : "—"));
+      rowEl.append(fr);
+    });
+    p.append(rowEl);
+    p.append(el("div", "meta", "Index price return after this date — the scoreboard for the bias call above. “—” means that horizon hasn't happened yet."));
+    card.append(p);
+  }
+
   // divergence banner
   const dv = t.divergence || {};
   const sevMap = { good: ["good", "✓"], warning: ["warning", "◆"], serious: ["serious", "⚠"], critical: ["critical", "⚠"], info: ["", "•"] };
@@ -644,7 +678,8 @@ function renderTide(data) {
 
   // topbar chip
   const chip = $("#topbar-bias");
-  chip.textContent = noData ? "Tide — · NO DATA" : `Tide ${fmt.signed(t.score, 0)} · ${t.bias}`;
+  chip.textContent = (t._fwd ? "⏱ " + t._fwdDate + " · " : "") +
+    (noData ? "Tide — · NO DATA" : `Tide ${fmt.signed(t.score, 0)} · ${t.bias}`);
   chip.style.borderColor = noData ? "var(--serious)" : t.score >= 15 ? "var(--good)" : t.score <= -15 ? "var(--critical)" : "var(--border)";
 }
 
@@ -1046,28 +1081,244 @@ function initTheme() {
   }
 }
 
+/* ================================ history mode ================================ */
+
+const DIV_META = {
+  none: { severity: "info", message: "No strong market-vs-fundamentals divergence at this date." },
+  bearish_divergence: { severity: "critical", message: "BEARISH DIVERGENCE — the market was trending up while leading fundamentals deteriorated. Valuations exposed to downgrades." },
+  bullish_divergence: { severity: "warning", message: "BULLISH DIVERGENCE — the market was selling off while leading fundamentals improved." },
+  aligned_bullish: { severity: "good", message: "ALIGNED — market trend and fundamentals both bullish at this date." },
+  aligned_bearish: { severity: "serious", message: "ALIGNED — market trend and fundamentals both bearish at this date." },
+};
+
+function sliceSpark(sp, dateStr) {
+  if (!sp || !sp.dates || !sp.dates.length) return null;
+  let i = sp.dates.length - 1;
+  while (i >= 0 && sp.dates[i] > dateStr) i--;
+  if (i < 1) return null;
+  return { dates: sp.dates.slice(0, i + 1), values: sp.values.slice(0, i + 1) };
+}
+
+function fmtIndVal(id, v) {
+  if (!isNum(v)) return "—";
+  switch (id) {
+    case "yield_curve": return fmt.signed(v, 2, " pp");
+    case "real_rates": return v.toFixed(2) + "%";
+    case "m2": return fmt.signed(v, 2, "% YoY");
+    case "credit_spreads": return v.toFixed(2) + " pp";
+    case "vix": return v.toFixed(1);
+    case "consumer_expectations": return v.toFixed(1);
+    case "building_permits": return fmt.num(v, 0) + "k";
+    default: return fmt.num(v, 2);
+  }
+}
+
+function synthCoincident(data, dateStr) {
+  const co = data.coincident || {};
+  const hs = co.housingStarts;
+  const sp = hs ? sliceSpark(hs.spark, dateStr) : null;
+  if (!sp || sp.values.length < 13) return { housingStarts: null, permitsSpark: null, confirmation: null, verdict: null };
+  const n = sp.values.length;
+  const last = sp.values[n - 1];
+  return {
+    housingStarts: {
+      ...hs,
+      value: last,
+      display: fmt.num(last, 0) + "k",
+      asOf: sp.dates[n - 1],
+      yoyPct: +(((last / sp.values[n - 13]) - 1) * 100).toFixed(1),
+      threeMonthPct: +(((last / sp.values[n - 4]) - 1) * 100).toFixed(1),
+      spark: sp,
+    },
+    permitsSpark: sliceSpark(co.permitsSpark, dateStr),
+    confirmation: null,
+    verdict: null,
+  };
+}
+
+function synthView(data, row) {
+  const h = data.history;
+  const dateStr = row.d;
+  const W = (data.config && data.config.weights) || {};
+  const usedIds = Object.keys(row.g);
+
+  const indicators = data.indicators.map((live) => {
+    if (h.ids.includes(live.id)) {
+      const has = row.g[live.id] !== undefined;
+      const sig = has ? row.g[live.id] : null;
+      return {
+        ...live,
+        display: has ? fmtIndVal(live.id, row.v[live.id]) : "—",
+        value: has ? row.v[live.id] : null,
+        signal: sig,
+        signalLabel: sig === 1 ? "Bullish" : sig === -1 ? "Bearish" : sig === 0 ? "Neutral" : "No data",
+        effectiveWeight: has ? live.weight : 0,
+        staleness: "fresh",
+        staleDays: null,
+        asOf: dateStr,
+        rationale: "",
+        extra: {},
+        spark: sliceSpark(live.spark, dateStr),
+      };
+    }
+    return {
+      ...live,
+      display: "—", value: null, signal: null, signalLabel: "No data",
+      effectiveWeight: 0, staleness: "no data", staleDays: null, asOf: null,
+      rationale: "", extra: {}, spark: null, noHistory: true,
+    };
+  });
+
+  const tide = {
+    score: row.s,
+    bias: h.biasLabels[row.b],
+    guidance: `Historical reconstruction from ${usedIds.length} live-feed indicators. ` +
+      "Manual inputs (ISM, NFIB, Caixin, ESI) have no stored history and are excluded, " +
+      "so historical composites run slightly narrower than today's.",
+    divergence: DIV_META[h.divTypes[row.dv]] || DIV_META.none,
+    componentsUsed: usedIds.length,
+    componentsTotal: data.indicators.length,
+    excluded: data.indicators.map((i) => i.id).filter((id) => !usedIds.includes(id)),
+    weightUsed: +usedIds.reduce((a, id) => a + (W[id] || 0), 0).toFixed(2),
+    _fwd: row.f,
+    _fwdDate: dateStr,
+  };
+
+  const [price, ma200, ret6m, msig] = row.x;
+  const spx = {
+    price, ma200, asOf: dateStr,
+    sixMonthReturnPct: ret6m,
+    aboveMa200: isNum(price) && isNum(ma200) && price > ma200,
+    signal: msig,
+    signalLabel: msig === 1 ? "Bullish" : msig === -1 ? "Bearish" : "Neutral",
+    note: "Trend state reconstructed as of this date.",
+    spark: sliceSpark(data.spx && data.spx.spark, dateStr) || { dates: [dateStr], values: [price] },
+    sparkMa: sliceSpark(data.spx && data.spx.sparkMa, dateStr) || { dates: [], values: [] },
+  };
+
+  const curve = row.c ? {
+    maturities: (data.yieldCurveSnapshot && data.yieldCurveSnapshot.maturities) || ["3M", "2Y", "5Y", "10Y", "30Y"],
+    series: [
+      { label: "As of " + dateStr, yields: row.c[0] },
+      { label: "6 months before", yields: row.c[1] },
+      { label: "1 year before", yields: row.c[2] },
+    ],
+    asOf: dateStr,
+  } : null;
+
+  return {
+    ...data,
+    indicators, tide, spx,
+    yieldCurveSnapshot: curve,
+    coincident: synthCoincident(data, dateStr),
+    errors: [],
+  };
+}
+
+function renderHistoryChart(data, histIdx) {
+  const cardEl = $("#tide-history-card");
+  const host = $("#tide-history");
+  const h = data.history;
+  if (!h || !h.rows || h.rows.length < 2) { cardEl.hidden = true; return; }
+  cardEl.hidden = false;
+  host.replaceChildren();
+  const dates = h.rows.map((r) => r.d);
+  const pick = (i) => setHistory(i >= h.rows.length - 1 ? null : i);
+  host.append(el("div", "tile-label", "Tide Score (weekly, live-feed indicators)"));
+  const c1 = el("div");
+  lineChart(c1, [{ label: "Tide Score", color: "var(--series-1)", dates, values: h.rows.map((r) => r.s) }],
+    { height: 110, yFmt: (v) => fmt.signed(v, 0), markIndex: histIdx, onPick: pick, ariaLabel: "Tide score weekly history" });
+  host.append(c1);
+  host.append(el("div", "tile-label", "S&P 500 (weekly)"));
+  const c2 = el("div");
+  lineChart(c2, [{ label: "S&P 500", color: "var(--series-2)", dates, values: h.rows.map((r) => r.x[0]) }],
+    { height: 110, yFmt: (v) => fmt.num(v, 0), markIndex: histIdx, onPick: pick, ariaLabel: "S&P 500 weekly history" });
+  host.append(c2);
+  tableDetails(host, "Data table — weekly snapshots (last 26)",
+    ["Week", "Tide", "Bias", "S&P 500", "S&P +3m", "S&P +6m"],
+    h.rows.slice(-26).map((r) => [r.d, fmt.signed(r.s, 1), h.biasLabels[r.b], fmt.num(r.x[0], 0),
+      isNum(r.f[1]) ? fmt.signed(r.f[1], 1, "%") : "—", isNum(r.f[2]) ? fmt.signed(r.f[2], 1, "%") : "—"]));
+}
+
+function syncHistoryBar(data, histIdx) {
+  const h = data.history;
+  const bar = $("#history-bar");
+  if (!h || !h.rows || h.rows.length < 2) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const slider = $("#history-slider");
+  slider.min = "0";
+  slider.max = String(h.rows.length - 1);
+  slider.value = String(histIdx === null ? h.rows.length - 1 : histIdx);
+  $("#history-date").textContent = histIdx === null ? "today (live)" : h.rows[histIdx].d;
+  $("#history-today").hidden = histIdx === null;
+}
+
+let CURRENT = null;
+let CURRENT_HIST = null;
+
+function setHistory(idx) {
+  if (!CURRENT) return;
+  renderAll(CURRENT, idx);
+}
+
+function initHistoryControls() {
+  const slider = $("#history-slider");
+  let t = null;
+  slider.addEventListener("input", () => {
+    if (!CURRENT || !CURRENT.history) return;
+    const rows = CURRENT.history.rows;
+    const i = parseInt(slider.value, 10);
+    $("#history-date").textContent = i >= rows.length - 1 ? "today (live)" : rows[i].d;
+    clearTimeout(t);
+    t = setTimeout(() => setHistory(i >= rows.length - 1 ? null : i), 140);
+  });
+  $("#history-today").addEventListener("click", () => setHistory(null));
+}
+
 /* ================================ boot & refresh ================================ */
 
-function renderAll(data) {
+function renderAll(data, histIdx = null) {
+  CURRENT = data;
+  CURRENT_HIST = isNum(histIdx) ? histIdx : null;
+  const row = CURRENT_HIST !== null && data.history ? data.history.rows[CURRENT_HIST] : null;
+  const view = row ? synthView(data, row) : data;
+
   for (const id of ["#indicator-grid", "#indicator-table", "#curve-chart", "#coincident-row",
-    "#divergence-banner", "#tide-card", "#spx-card", "#lagging-row"]) {
+    "#divergence-banner", "#tide-card", "#spx-card", "#lagging-row", "#history-note"]) {
     $(id).replaceChildren();
   }
   const detail = $("#stock-detail");
   detail.hidden = true;
   detail.replaceChildren();
 
-  $("#generated-at").textContent = "data as of " + (data.generatedAtLocal || data.generatedAt);
+  $("#generated-at").textContent = row
+    ? "viewing " + row.d + " — historical reconstruction"
+    : "data as of " + (data.generatedAtLocal || data.generatedAt);
 
-  renderIndicators(data);
-  renderCurve(data);
-  renderCoincident(data);
-  renderTide(data);
-  renderSpx(data);
-  renderLagging(data);
+  renderIndicators(view);
+  renderCurve(view);
+  renderCoincident(view);
+  renderTide(view);
+  renderSpx(view);
+  renderLagging(data);          // lagging + screen always show current data
   renderScreen(data);
+  renderHistoryChart(data, CURRENT_HIST);
+  syncHistoryBar(data, CURRENT_HIST);
 
-  if (data.errors && data.errors.length) {
+  // history mode: dim the current-only sections and explain the reconstruction
+  $("#stage4").classList.toggle("history-dim", !!row);
+  $("#lagging-row").classList.toggle("history-dim", !!row);
+  const strip = document.querySelector("#stage3 .strip-label");
+  if (strip) strip.classList.toggle("history-dim", !!row);
+  if (row) {
+    const b = el("div", "banner warning");
+    b.append(el("span", "b-ico", "⏱"),
+      el("span", null, `Time travel — viewing ${row.d}. ${data.history.note} ` +
+        "Stage 4 and the lagging strip still show CURRENT data (dimmed)."));
+    $("#history-note").append(b);
+  }
+
+  if (!row && data.errors && data.errors.length) {
     const b = el("div", "banner warning");
     b.append(el("span", "b-ico", "◆"), el("span", null, "Some feeds failed on the last fetch: " + data.errors.join(" · ")));
     $("#divergence-banner").append(b);
@@ -1150,6 +1401,7 @@ async function boot() {
   }
 
   $("#main").hidden = false;
+  initHistoryControls();
   renderAll(data);
   initRefresh(serverless);
 }
