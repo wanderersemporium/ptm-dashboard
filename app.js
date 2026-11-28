@@ -1031,11 +1031,12 @@ function initTheme() {
   const btn = $("#theme-toggle");
   const seq = ["auto", "light", "dark"];
   const label = { auto: "◐ Auto", light: "○ Light", dark: "● Dark" };
-  let cur = localStorage.getItem("ptm-theme") || "auto";
+  let cur = "auto";
+  try { cur = localStorage.getItem("ptm-theme") || "auto"; } catch (e) { /* storage unavailable */ }
   apply(cur);
   btn.addEventListener("click", () => {
     cur = seq[(seq.indexOf(cur) + 1) % seq.length];
-    localStorage.setItem("ptm-theme", cur);
+    try { localStorage.setItem("ptm-theme", cur); } catch (e) { /* per-viewer nicety only */ }
     apply(cur);
   });
   function apply(mode) {
@@ -1075,9 +1076,12 @@ function renderAll(data) {
 
 function initRefresh(serverless) {
   const btn = $("#refresh-btn");
-  if (serverless) {
+  const onLocalServer = ["localhost", "127.0.0.1"].includes(location.hostname);
+  if (serverless || !onLocalServer) {
     btn.disabled = true;
-    btn.title = "Live refresh needs the local server — open http://localhost:8742 instead of the file directly.";
+    btn.title = onLocalServer
+      ? "Live refresh needs the local server — open http://localhost:8742 instead of the file directly."
+      : "This is a published snapshot — live refresh runs on the Mac at http://localhost:8742 (auto-updates hourly there).";
     return;
   }
   const IDLE = "↻ Refresh data";

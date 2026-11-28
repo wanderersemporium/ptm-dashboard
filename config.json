@@ -20,15 +20,15 @@
   },
 
   "manualInputs": {
-    "_note": "PLACEHOLDER VALUES from late 2025 — replace with the latest prints and update asOf each month. Sources: ismworld.org (ISM), nfib.com (Small Business Optimism), S&P Global / Caixin press release, sca.isr.umich.edu (Index of Consumer Expectations). Stale entries are automatically down-weighted (>45 days: half weight) or excluded (>90 days) from the composite.",
-    "ism_manufacturing": { "value": null, "newOrders": null, "inventories": null, "previous": null, "asOf": "2025-12-01" },
-    "ism_services":      { "value": null, "previous": null, "asOf": "2025-12-04" },
-    "nfib":              { "value": 98.2, "previous": 98.6, "asOf": "2025-12-09" },
-    "caixin_pmi":        { "value": null, "previous": null, "asOf": "2025-12-01" },
+    "_note": "Update with the latest prints and asOf (release date) each month. Sources: ismworld.org (ISM), nfib.com (Small Business Optimism), S&P Global / Caixin press release, sca.isr.umich.edu (Index of Consumer Expectations), ec.europa.eu DG ECFIN (ESI). Stale entries are automatically down-weighted (>45 days: half weight) or excluded (>90 days) from the composite. Last updated 2026-11-28.",
+    "ism_manufacturing": { "value": null, "newOrders": null, "inventories": null, "previous": null, "asOf": "2026-11-02" },
+    "ism_services":      { "value": null, "previous": null, "asOf": "2026-11-04" },
+    "nfib":              { "value": 97.8, "previous": 97.9, "asOf": "2026-11-10" },
+    "caixin_pmi":        { "value": null, "previous": null, "asOf": "2026-11-02" },
     "umich_ice":         { "value": null, "previous": null, "asOf": null,
                            "_note": "Optional. If null, the dashboard uses FRED UMCSENT (headline sentiment) as a live proxy for the Index of Consumer Expectations." },
-    "esi_override":      { "value": null, "asOf": null,
-                           "_note": "Optional. If null, Eurozone ESI is fetched live from DBnomics/Eurostat." }
+    "esi_override":      { "value": 95.8, "asOf": "2026-11-27",
+                           "_note": "DBnomics' Eurostat ESI mirror froze at 2025-12, so this is maintained manually from the monthly EC DG ECFIN release (last business day of the month). Set to null to retry the live feed." }
   },
 
   "weights": {
