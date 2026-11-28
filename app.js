@@ -456,6 +456,11 @@ function sigChip(signal, label) {
 }
 
 function srcBadge(ind) {
+  if (ind.proxy) {
+    const b = el("span", "src-badge manual", "STAND-IN");
+    b.title = "Moody's Baa–10Y spread rescaled to high-yield units (real high-yield data covers only the last 3 years)";
+    return b;
+  }
   if (ind.noHistory) {
     const b = el("span", "src-badge stale", "NO HISTORY");
     b.title = "Manual-entry indicator — no stored historical record";
@@ -1091,12 +1096,58 @@ const DIV_META = {
   aligned_bearish: { severity: "serious", message: "ALIGNED — market trend and fundamentals both bearish at this date." },
 };
 
+const SPARK_YEARS = 5;            // card charts show a trailing 5-year window in both modes
+const HOUST_PUB_LAG_DAYS = 50;    // housing starts publish ~7 weeks after the month
+
+function shiftDate(iso, days) {
+  const t = new Date(iso + "T00:00:00Z");
+  t.setUTCDate(t.getUTCDate() + days);
+  return t.toISOString().slice(0, 10);
+}
+
 function sliceSpark(sp, dateStr) {
   if (!sp || !sp.dates || !sp.dates.length) return null;
   let i = sp.dates.length - 1;
   while (i >= 0 && sp.dates[i] > dateStr) i--;
   if (i < 1) return null;
   return { dates: sp.dates.slice(0, i + 1), values: sp.values.slice(0, i + 1) };
+}
+
+function windowSpark(sp, years = SPARK_YEARS) {
+  if (!sp || !sp.dates || sp.dates.length < 2) return sp;
+  const cut = shiftDate(sp.dates[sp.dates.length - 1], -365 * years);
+  let i = 0;
+  while (i < sp.dates.length && sp.dates[i] < cut) i++;
+  return { dates: sp.dates.slice(i), values: sp.values.slice(i) };
+}
+
+/** Trailing-window spark built from the weekly snapshot rows ending at endIdx. */
+function rowsSpark(h, key, endIdx, years = SPARK_YEARS) {
+  const cut = shiftDate(h.rows[endIdx].d, -365 * years);
+  const dates = [], values = [];
+  for (let i = endIdx; i >= 0 && h.rows[i].d >= cut; i--) {
+    const r = h.rows[i];
+    const v = key === "_spx" ? r.x[0] : key === "_ma" ? r.x[1] : r.v[key];
+    if (isNum(v)) { dates.push(r.d); values.push(v); }
+  }
+  dates.reverse();
+  values.reverse();
+  return dates.length > 1 ? { dates, values } : null;
+}
+
+/** Live view: same data, card charts trimmed to the trailing window. */
+function liveView(data) {
+  const co = data.coincident || {};
+  return {
+    ...data,
+    indicators: data.indicators.map((i) => ({ ...i, spark: windowSpark(i.spark) })),
+    spx: data.spx ? { ...data.spx, spark: windowSpark(data.spx.spark), sparkMa: windowSpark(data.spx.sparkMa) } : data.spx,
+    coincident: {
+      ...co,
+      housingStarts: co.housingStarts ? { ...co.housingStarts, spark: windowSpark(co.housingStarts.spark) } : co.housingStarts,
+      permitsSpark: windowSpark(co.permitsSpark),
+    },
+  };
 }
 
 function fmtIndVal(id, v) {
@@ -1116,7 +1167,8 @@ function fmtIndVal(id, v) {
 function synthCoincident(data, dateStr) {
   const co = data.coincident || {};
   const hs = co.housingStarts;
-  const sp = hs ? sliceSpark(hs.spark, dateStr) : null;
+  const published = shiftDate(dateStr, -HOUST_PUB_LAG_DAYS);
+  const sp = hs ? sliceSpark(hs.spark, published) : null;
   if (!sp || sp.values.length < 13) return { housingStarts: null, permitsSpark: null, confirmation: null, verdict: null };
   const n = sp.values.length;
   const last = sp.values[n - 1];
@@ -1128,17 +1180,20 @@ function synthCoincident(data, dateStr) {
       asOf: sp.dates[n - 1],
       yoyPct: +(((last / sp.values[n - 13]) - 1) * 100).toFixed(1),
       threeMonthPct: +(((last / sp.values[n - 4]) - 1) * 100).toFixed(1),
-      spark: sp,
+      spark: windowSpark(sp),
     },
-    permitsSpark: sliceSpark(co.permitsSpark, dateStr),
+    permitsSpark: windowSpark(sliceSpark(co.permitsSpark, published)),
     confirmation: null,
     verdict: null,
   };
 }
 
-function synthView(data, row) {
+function synthView(data, idx) {
   const h = data.history;
+  const row = h.rows[idx];
   const dateStr = row.d;
+  const proxyNote = "Stand-in value: Moody's Baa–10Y spread rescaled to high-yield units. " +
+    "FRED only serves the last 3 years of the licensed high-yield series.";
   const W = (data.config && data.config.weights) || {};
   const usedIds = Object.keys(row.g);
 
@@ -1156,9 +1211,10 @@ function synthView(data, row) {
         staleness: "fresh",
         staleDays: null,
         asOf: dateStr,
-        rationale: "",
+        rationale: live.id === "credit_spreads" && row.cp ? proxyNote : "",
+        proxy: live.id === "credit_spreads" && !!row.cp,
         extra: {},
-        spark: sliceSpark(live.spark, dateStr),
+        spark: rowsSpark(h, live.id, idx),
       };
     }
     return {
@@ -1192,8 +1248,8 @@ function synthView(data, row) {
     signal: msig,
     signalLabel: msig === 1 ? "Bullish" : msig === -1 ? "Bearish" : "Neutral",
     note: "Trend state reconstructed as of this date.",
-    spark: sliceSpark(data.spx && data.spx.spark, dateStr) || { dates: [dateStr], values: [price] },
-    sparkMa: sliceSpark(data.spx && data.spx.sparkMa, dateStr) || { dates: [], values: [] },
+    spark: rowsSpark(h, "_spx", idx) || { dates: [dateStr], values: [price] },
+    sparkMa: rowsSpark(h, "_ma", idx) || { dates: [], values: [] },
   };
 
   const curve = row.c ? {
@@ -1222,6 +1278,7 @@ function renderHistoryChart(data, histIdx) {
   if (!h || !h.rows || h.rows.length < 2) { cardEl.hidden = true; return; }
   cardEl.hidden = false;
   host.replaceChildren();
+  $("#history-since").textContent = "WEEKLY · SINCE " + h.rows[0].d.slice(0, 4);
   const dates = h.rows.map((r) => r.d);
   const pick = (i) => setHistory(i >= h.rows.length - 1 ? null : i);
   host.append(el("div", "tile-label", "Tide Score (weekly, live-feed indicators)"));
@@ -1281,7 +1338,7 @@ function renderAll(data, histIdx = null) {
   CURRENT = data;
   CURRENT_HIST = isNum(histIdx) ? histIdx : null;
   const row = CURRENT_HIST !== null && data.history ? data.history.rows[CURRENT_HIST] : null;
-  const view = row ? synthView(data, row) : data;
+  const view = row ? synthView(data, CURRENT_HIST) : liveView(data);
 
   for (const id of ["#indicator-grid", "#indicator-table", "#curve-chart", "#coincident-row",
     "#divergence-banner", "#tide-card", "#spx-card", "#lagging-row", "#history-note"]) {

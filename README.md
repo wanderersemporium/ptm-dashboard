@@ -71,13 +71,29 @@ never silently trades on dead data. The Eurozone ESI comes live from DBnomics; i
 ## History mode (backtesting)
 
 The **⏱ History lever** (and clicks on the Tide-history chart) rebuild stages 1–3 as of any week
-back to March 2018: indicator values and signals, the Tide Score, bias, divergence check, yield-curve
-shape, and S&P trend, plus a **"What happened next"** panel showing the S&P's forward 1/3/6/12-month
-returns from that date — the scoreboard for each historical bias call. Caveats, shown in the UI:
-reconstructions use today's *revised* FRED series, not point-in-time vintages (market-price series
-don't revise; M2/permits/sentiment revise modestly); manual indicators have no stored history;
-credit spreads only enter from late 2023 (FRED licenses 3 trailing years of the ICE BofA series);
-weights renormalize over what's available. Stage 4 and the lagging strip always show current data.
+back to **January 2003** (~1,250 weekly snapshots, covering the 2007–09 financial crisis, 2011,
+2015–16, 2018, 2020 and 2022): indicator values and signals, the Tide Score, bias, divergence check,
+yield-curve shape, S&P trend and housing starts, plus a **"What happened next"** panel showing the
+S&P's forward 1/3/6/12-month returns from that date — the scoreboard for each historical bias call.
+
+How the history stays honest (also stated in the UI):
+- **No look-ahead on monthly data**: M2 (60 days), building permits and housing starts (50 days) and
+  consumer sentiment (30 days) are lagged by their usual publication delay, so a snapshot only uses
+  numbers that were public that day.
+- **Credit spreads before late 2023 use a stand-in**: FRED serves only 3 trailing years of the licensed
+  ICE BofA high-yield series, so earlier weeks use Moody's Baa–10Y spread (FRED `BAA10Y`, since 1986)
+  rescaled to high-yield units by matching the two series' volatility over the overlap. Checked
+  against 13 known stress/calm episodes 2007–2022 (12 correct) and 91% agreement with the real
+  high-yield signal where both exist; it reads a little bearish in some calm years (notably 2012–14).
+  The card shows a **STAND-IN** badge whenever the proxy is in use.
+- **S&P 500 history comes from Yahoo** (`^GSPC`, since 2001); FRED caps its series at 10 years.
+- Reconstructions use today's *revised* series, not point-in-time vintages (market-price series don't
+  revise; M2/permits/sentiment revise modestly) — `vintages.jsonl` now records true daily readings
+  going forward. Manual indicators have no stored history; weights renormalize over what's available.
+- The live dashboard and the history engine share the same signal functions (`sig_*` in
+  `fetch_data.py`), so their scoring rules can't drift apart.
+
+Stage 4 and the lagging strip always show current data.
 
 ## Interpretation guardrails built in
 

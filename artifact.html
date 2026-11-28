@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <title>PTM Quant Dashboard</title>
-<link rel="stylesheet" href="styles.css?v=4">
+<link rel="stylesheet" href="styles.css?v=5">
 <header class="topbar">
   <div class="topbar-left">
     <h1>PTM Quant Dashboard</h1>
@@ -82,7 +82,7 @@
     </div>
     <div class="panel-row">
       <div class="card wide" id="tide-history-card" hidden>
-        <div class="card-title-row"><h3>Tide Score history vs the S&amp;P 500 — the backtest at a glance</h3><span class="src-badge live">WEEKLY · SINCE 2018</span></div>
+        <div class="card-title-row"><h3>Tide Score history vs the S&amp;P 500 — the backtest at a glance</h3><span class="src-badge live" id="history-since">WEEKLY</span></div>
         <div id="tide-history"></div>
         <p class="tile-note">Click either chart (or drag the History lever above) to jump the whole dashboard to that date. Score troughs preceding S&amp;P drawdowns are the framework working; troughs the market ignored are its misses.</p>
       </div>
@@ -137,5 +137,5 @@
 </footer>
 
 <div id="tooltip" class="tooltip" hidden></div>
-<script src="data.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="data.js?v=5"></script>
+<script src="app.js?v=5"></script>
