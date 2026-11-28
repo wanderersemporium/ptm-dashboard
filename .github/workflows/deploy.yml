@@ -1,0 +1,56 @@
+name: Refresh data & deploy to Pages
+
+on:
+  schedule:
+    - cron: "30 11 * * *"   # daily 11:30 UTC (~6:30am ET, after FRED's overnight update)
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install yfinance certifi
+
+      - name: Seed previous data (stage-4 fallback if Yahoo rate-limits)
+        run: curl -fsSL "https://wanderersemporium.github.io/ptm-dashboard/data.json" -o data.json || true
+
+      - name: Pull all data and recompute scores
+        run: python fetch_data.py
+
+      - name: Assemble site
+        run: |
+          mkdir -p site
+          cp index.html styles.css app.js data.js data.json site/
+          touch site/.nojekyll
+
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

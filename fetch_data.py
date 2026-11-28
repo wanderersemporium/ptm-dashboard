@@ -1288,6 +1288,17 @@ def main():
     else:
         log("fetching watchlist fundamentals…")
         stocks, sector_meta = fetch_stocks(cfg)
+        if not stocks:
+            # Yahoo rate-limits some datacenter IPs (e.g. CI runners) — keep the
+            # previous screen rather than shipping an empty stage 4
+            try:
+                prev = json.loads((HERE / "data.json").read_text())
+                if prev.get("stocks"):
+                    stocks, sector_meta = prev["stocks"], prev.get("sectorMeta", {})
+                    ERRORS.append("stocks: live fundamentals fetch returned nothing "
+                                  "(rate limit?) — stage 4 reuses the previous run's data")
+            except Exception:
+                pass
 
     data = {
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
