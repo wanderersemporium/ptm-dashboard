@@ -908,9 +908,10 @@ def fit_credit_proxy(hy, baa):
     FRED serves only ~3 trailing years of the licensed ICE BofA HY series.
     Calm-period day-to-day correlation is weak, which collapses an OLS slope
     toward zero and hides crises; matching the two series' volatility over the
-    overlap (a reduced-major-axis fit) preserves crisis amplitude. Validated
-    against 13 stress/calm episodes 2007-2022 (12 correct) and ~91% agreement
-    with the real HY signal on the overlap.
+    overlap (a reduced-major-axis fit) preserves crisis amplitude. Weakly
+    validated: real HY was bullish in ~95% of overlap weeks, so agreement there
+    (~91%) is no better than always answering bullish, and the fit was chosen
+    using known 2007-2022 episodes. The window rolls, so past values can shift.
     """
     if not hy or not baa:
         return None
@@ -1070,13 +1071,13 @@ def compute_history(raw, spx_series, weights):
     start = rows[0]["d"] if rows else None
     note = (f"Weekly reconstruction since {start} from today's (revised) data truncated at each "
             "date, not point-in-time vintages. Monthly releases (M2, permits, sentiment) are lagged "
-            "by their usual publication delay, so no snapshot uses a number before it was public. "
+            "by a typical publication delay, which can be too short when a release was late. "
             "ISM, NFIB, China PMI and ESI are not part of the reconstruction. ")
     if proxy:
         note += (f"Credit spreads before {proxy['hyStart']} are a stand-in: Moody's Baa–10Y spread "
                  "rescaled to high-yield units, because FRED serves only 3 trailing years of the "
-                 "licensed ICE BofA high-yield series. The stand-in reads a little bearish in some "
-                 "calm years, notably 2012–14. ")
+                 "licensed ICE BofA high-yield series. The stand-in reads bearish in about half "
+                 "of all weeks, far more often than the real series since, so treat older scores as rough. ")
     else:
         note += "Credit spreads appear only where real high-yield data exists (last 3 years). "
     note += "Weights renormalize over whatever is available at each date."

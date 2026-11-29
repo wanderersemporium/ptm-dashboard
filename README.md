@@ -73,22 +73,18 @@ back to **January 2003** (~1,250 weekly snapshots, covering the 2007–09 financ
 yield-curve shape, S&P trend and housing starts, plus a **"What happened next"** panel showing the
 S&P's forward 1/3/6/12-month returns from that date — the scoreboard for each historical bias call.
 
-How the history stays honest (also stated in the UI):
-- **No look-ahead on monthly data**: M2 (60 days), building permits and housing starts (50 days) and
-  consumer sentiment (30 days) are lagged by their usual publication delay, so a snapshot only uses
-  numbers that were public that day.
-- **Credit spreads before late 2023 use a stand-in**: FRED serves only 3 trailing years of the licensed
-  ICE BofA high-yield series, so earlier weeks use Moody's Baa–10Y spread (FRED `BAA10Y`, since 1986)
-  rescaled to high-yield units by matching the two series' volatility over the overlap. Checked
-  against 13 known stress/calm episodes 2007–2022 (12 correct) and 91% agreement with the real
-  high-yield signal where both exist; it reads a little bearish in some calm years (notably 2012–14).
-  The card shows a **STAND-IN** badge whenever the proxy is in use.
-- **S&P 500 history comes from Yahoo** (`^GSPC`, since 2001); FRED caps its series at 10 years.
-- Reconstructions use today's *revised* series, not point-in-time vintages (market-price series don't
-  revise; M2/permits/sentiment revise modestly) — `vintages.jsonl` now records true daily readings
-  going forward. Manual indicators have no stored history; weights renormalize over what's available.
-- The live dashboard and the history engine share the same signal functions (`sig_*` in
-  `fetch_data.py`), so their scoring rules can't drift apart.
+Known limits of the history (an independent check on 2026-11-29 found no usable score cut-off):
+- **No predictive threshold.** Over 2003-2026 no score level beat always guessing "up" by more than one week
+  in about 1,200, and cut-offs chosen on earlier data did no better on later data. The score correlates about
+  +0.5 with the previous six months' return and about 0 with the next six.
+- **Not comparable with the live score.** The history uses 7 indicators; the live score uses up to 12.
+- **Publication lags are approximate**: M2 60 days, permits 50, sentiment 30. Permits were too early in 36 weeks,
+  mostly around government shutdowns.
+- **Revised data**: permits revisions alone change about 20% of that indicator's signals.
+- **Credit before 2023-11-28 is a stand-in** (Moody's Baa-10Y, rescaled). It reads bearish in 48% of weeks versus
+  4% for the real series since. Its 91% agreement with real high-yield on the overlap is no better than always
+  answering "bullish", and because FRED's window rolls, past values can shift.
+- **S&P 500 history comes from Yahoo** (`^GSPC`); FRED caps its series at 10 years.
 
 Stage 4 and the lagging strip always show current data.
 

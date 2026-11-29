@@ -324,6 +324,9 @@ td.neg { color: var(--critical); font-weight: 600; }
 .foot p { margin: 4px 0; }
 
 @media (max-width: 640px) {
+  .topbar { position: static; flex-wrap: wrap; }
+  .history-bar { top: 0; }
+  .bias-chip { border-radius: 10px; }
   .tide-score { font-size: 40px; }
   main { padding: 18px 12px 40px; }
 }
