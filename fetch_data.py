@@ -20,6 +20,7 @@ Usage:  python3 fetch_data.py
 import bisect
 import json
 import math
+import os
 import ssl
 import sys
 import time
@@ -38,8 +39,9 @@ HERE = Path(__file__).resolve().parent
 TODAY = date.today()
 
 FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={cosd}"
-DBNOMICS_ESI = ("https://api.db.nomics.world/v22/series/Eurostat/ei_bssi_m_r2/"
-                "M.BS-ESI-I.SA.EA20?observations=1&format=json")
+EUROSTAT_ESI = ("https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/ei_bssi_m_r2"
+                "?format=JSON&lang=EN&s_adj=SA&indic=BS-ESI-I&geo={geo}&sinceTimePeriod=2015-01")
+NFIB_API = "https://api.nfib-sbet.org/rest/sbetdb/_proc/getIndicators2"
 
 ERRORS = []
 
@@ -56,8 +58,9 @@ def record_error(source, exc):
     log("ERROR " + msg)
 
 
-def http_get(url, timeout=30, retries=2):
-    req = urllib.request.Request(url, headers={"User-Agent": "ptm-dashboard/1.0"})
+def http_get(url, timeout=30, retries=2, form=None):
+    body = urllib.parse.urlencode(form).encode() if form else None
+    req = urllib.request.Request(url, data=body, headers={"User-Agent": "ptm-dashboard/1.0"})
     last = None
     for attempt in range(retries + 1):
         try:
@@ -88,6 +91,73 @@ def fred_series(sid, cosd="2015-01-01"):
     if not out:
         raise ValueError(f"FRED {sid}: no observations parsed")
     return out
+
+
+def eurostat_esi():
+    """Euro-area ESI. The aggregate's code changes when a country joins (EA20 ended
+    2025-12, EA21 follows), so read every candidate and keep the most current."""
+    best = None
+    for n in range(20, 26):
+        try:
+            d = json.loads(http_get(EUROSTAT_ESI.format(geo=f"EA{n}"), retries=1))
+            vals = d.get("value", {})
+            pts = sorted((t + "-01", vals[str(i)])
+                         for t, i in d["dimension"]["time"]["category"]["index"].items()
+                         if isinstance(vals.get(str(i)), (int, float)))
+        except Exception:
+            continue
+        if pts and (best is None or pts[-1][0] >= best[1][-1][0]):
+            best = (f"EA{n}", pts)
+    if best is None:
+        raise ValueError("no euro-area ESI observations from Eurostat")
+    return best
+
+
+def nfib_optimism():
+    """NFIB Small Business Optimism, unadjusted, from NFIB's public data service."""
+    params = [("minYear", TODAY.year - 6), ("minMonth", 1), ("maxYear", TODAY.year),
+              ("maxMonth", 12), ("indicator", "OPT_INDEX")]
+    form = [("app_name", "sbet")]
+    for k, (name, val) in enumerate(params):
+        form += [(f"params[{k}][name]", name), (f"params[{k}][param_type]", "IN"), (f"params[{k}][value]", val)]
+    pts = []
+    for r in json.loads(http_get(NFIB_API, form=form)):
+        y, m, _ = r["monthyear"].split("/")
+        if r.get("OPT_INDEX") is not None:
+            pts.append((f"{int(y):04d}-{int(m):02d}-01", float(r["OPT_INDEX"])))
+    pts.sort()
+    if len(pts) < 12 or not 60 <= pts[-1][1] <= 130:
+        raise ValueError("NFIB data service returned implausible data")
+    return pts
+
+
+def fed_manufacturing():
+    """ISM-style index from the New York and Philadelphia Fed factory surveys.
+
+    Applies ISM's published construction (new orders, production, employment,
+    deliveries, inventories, equally weighted) to each survey on the 50-centred
+    scale, for months where both have reported.
+    """
+    parts = ("NOC", "SHC", "NEC", "DTC", "IVC")
+    months = {}
+    for pattern in ("{}DISA066MSFRBNY", "{}DFSA066MSFRBPHI"):
+        cols = {k: dict(fred_series(pattern.format(k), "2015-01-01")) for k in parts}
+        for d in set.intersection(*(set(c) for c in cols.values())):
+            months.setdefault(d, []).append({k: cols[k][d] for k in parts})
+    rows = sorted((d, v) for d, v in months.items() if len(v) == 2)
+    mean = lambda v, keys: sum(x[k] for x in v for k in keys) / (len(v) * len(keys))
+    index = [(d, 50 + mean(v, parts) / 2) for d, v in rows]
+    spread = [(d, (mean(v, ("NOC",)) - mean(v, ("IVC",))) / 2) for d, v in rows]
+    if len(index) < 12:
+        raise ValueError("not enough overlapping Fed survey months")
+    return index, spread
+
+
+def private_entry(manual, key, max_age=90):
+    """A hand-entered reading, if there is one and it is still current."""
+    e = manual.get(key) or {}
+    age = days_old(e.get("asOf"))
+    return e if e.get("value") is not None and age is not None and age <= max_age else None
 
 
 def weekly_downsample(series):
@@ -193,6 +263,8 @@ def build_indicator(iid, name, weight, value, as_of, signal, rationale, sparklin
         "spark": sparkline,
         "extra": extra or {},
         "source": source,
+        "freshDays": fresh_days,
+        "halfDays": half_days,
     }
 
 
@@ -356,28 +428,42 @@ def fetch_macro(cfg):
             return 0, "Above 50 but not accelerating — expansion intact, momentum flat-to-fading."
         return 1, "Above 50 and accelerating — forward expansion; favors cyclicals, industrials, tech."
 
-    mi = manual.get("ism_manufacturing", {})
-    s, why = ism_signal(mi.get("value"), mi.get("previous"))
-    no_inv = None
-    if mi.get("newOrders") is not None and mi.get("inventories") is not None:
-        no_inv = round(mi["newOrders"] - mi["inventories"], 1)
-        why += f" New Orders − Inventories spread: {no_inv:+.1f} ({'production ramp ahead' if no_inv > 0 else 'destocking risk'})."
-    indicators.append(build_indicator(
-        "ism_manufacturing", "ISM Manufacturing PMI", W["ism_manufacturing"],
-        mi.get("value"), mi.get("asOf"), s, why, None,
-        display=f"{mi.get('value')}" if mi.get("value") is not None else "—",
-        extra={"newOrders": mi.get("newOrders"), "inventories": mi.get("inventories"),
-               "noMinusInv": no_inv, "previous": mi.get("previous")},
-        source="manual (ismworld.org)", fresh_days=45, half_days=90))
+    try:
+        mi = private_entry(manual, "ism_manufacturing")
+        if mi:
+            name, v, prev, as_of, sparkline = "ISM Manufacturing PMI", mi["value"], mi.get("previous"), mi["asOf"], None
+            no_inv = (round(mi["newOrders"] - mi["inventories"], 1)
+                      if mi.get("newOrders") is not None and mi.get("inventories") is not None else None)
+            src, fresh = "manual (private entry)", {"fresh_days": 45, "half_days": 90}
+        else:
+            idx, spread = fed_manufacturing()
+            name, v, prev, as_of = "Manufacturing (NY + Philly Fed)", round(idx[-1][1], 1), round(idx[-2][1], 1), idx[-1][0]
+            no_inv, sparkline = round(spread[-1][1], 1), spark(idx, max_points=130, digits=1)
+            src, fresh = "Federal Reserve surveys via FRED (stand-in for ISM)", {}
+        s, why = ism_signal(v, prev)
+        if no_inv is not None:
+            why += f" New Orders − Inventories spread: {no_inv:+.1f} ({'production ramp ahead' if no_inv > 0 else 'destocking risk'})."
+        if not mi:
+            why += " Stand-in for ISM, whose licence does not allow automated publishing; month to month the two often differ."
+        indicators.append(build_indicator(
+            "ism_manufacturing", name, W["ism_manufacturing"], v, as_of, s, why, sparkline,
+            display=f"{v}", extra={"noMinusInv": no_inv, "previous": prev}, source=src, **fresh))
+    except Exception as e:
+        record_error("ism_manufacturing", e)
 
-    ms = manual.get("ism_services", {})
+    ms = private_entry(manual, "ism_services") or {}
     s, why = ism_signal(ms.get("value"), ms.get("previous"))
-    indicators.append(build_indicator(
+    if not ms:
+        why = ("ISM Services is licensed for private viewing, and no free survey tracks it closely enough "
+               "to stand in, so it is left out of the score here.")
+    ind = build_indicator(
         "ism_services", "ISM Services PMI", W["ism_services"],
         ms.get("value"), ms.get("asOf"), s, why, None,
-        display=f"{ms.get('value')}" if ms.get("value") is not None else "—",
+        display=f"{ms.get('value')}" if ms else "—",
         extra={"previous": ms.get("previous")},
-        source="manual (ismworld.org)", fresh_days=45, half_days=90))
+        source="manual (private entry)", fresh_days=45, half_days=90)
+    ind["licensed"] = not ms
+    indicators.append(ind)
 
     # ---- 8. Consumer expectations (ICE manual, else UMCSENT proxy) -----------
     try:
@@ -443,55 +529,67 @@ def fetch_macro(cfg):
     except Exception as e:
         record_error("building_permits", e)
 
-    # ---- 10. NFIB (manual) -------------------------------------------------------
-    nf = manual.get("nfib", {})
-    v = nf.get("value")
-    if v is None:
-        s, why = None, "No data — update config.json from nfib.com."
-    elif v >= 100:
-        s, why = 1, "Small-business optimism above 100 — hiring and CapEx plans expanding; leads national employment."
-    elif v >= 95:
-        s, why = 0, "Optimism near its long-run average (~98) — neither expansion nor retrenchment."
-    else:
-        s, why = -1, "Optimism depressed — hiring freezes and CapEx cuts signal broad slowdown."
-    indicators.append(build_indicator(
-        "nfib", "NFIB Small Business Optimism", W["nfib"],
-        v, nf.get("asOf"), s, why, None,
-        display=f"{v}" if v is not None else "—",
-        extra={"previous": nf.get("previous")},
-        source="manual (nfib.com)", fresh_days=45, half_days=90))
-
-    # ---- 11. Caixin PMI (manual) ----------------------------------------------
-    cx = manual.get("caixin_pmi", {})
-    v = cx.get("value")
-    if v is None:
-        s, why = None, "No data — update config.json from the monthly Caixin/S&P Global release."
-    elif v >= 50.5:
-        s, why = 1, "China factory activity expanding — leads industrial-metal demand and US multinational/semis revenue."
-    elif v >= 49.5:
-        s, why = 0, "China manufacturing flat."
-    else:
-        s, why = -1, "China factory contraction — global goods demand headwind."
-    indicators.append(build_indicator(
-        "caixin_pmi", "China Caixin Manufacturing PMI", W["caixin_pmi"],
-        v, cx.get("asOf"), s, why, None,
-        display=f"{v}" if v is not None else "—",
-        extra={"previous": cx.get("previous")},
-        source="manual (Caixin/S&P Global)", fresh_days=45, half_days=90))
-
-    # ---- 12. Eurozone ESI (live via DBnomics, optional override) -----------------
+    # ---- 10. NFIB ---------------------------------------------------------------
     try:
-        ov = manual.get("esi_override", {})
-        manual_esi = ov.get("value") is not None
-        if manual_esi:
-            v, as_of, sparkline, src = ov["value"], ov.get("asOf"), None, "manual override"
+        nf = private_entry(manual, "nfib")
+        if nf:
+            v, prev, as_of, sparkline = nf["value"], nf.get("previous"), nf["asOf"], None
+            src, fresh = "manual (private entry)", {"fresh_days": 45, "half_days": 90}
         else:
-            raw = json.loads(http_get(DBNOMICS_ESI))
-            doc = raw["series"]["docs"][0]
-            pairs = [(p + "-01", val) for p, val in zip(doc["period"], doc["value"])
-                     if isinstance(val, (int, float))]
+            pts = nfib_optimism()
+            v, prev, as_of = round(pts[-1][1], 1), round(pts[-2][1], 1), pts[-1][0]
+            sparkline = spark(pts, max_points=130, digits=1)
+            src, fresh = f"NFIB Research Center, Small Business Economic Trends, {as_of[:7]} (unadjusted)", {}
+        if v >= 100:
+            s, why = 1, "Small-business optimism above 100 — hiring and CapEx plans expanding; leads national employment."
+        elif v >= 95:
+            s, why = 0, "Optimism near its long-run average (~98) — neither expansion nor retrenchment."
+        else:
+            s, why = -1, "Optimism depressed — hiring freezes and CapEx cuts signal broad slowdown."
+        if not nf:
+            why += " Unadjusted figure, so it can differ from the headline by up to about 0.9."
+        indicators.append(build_indicator(
+            "nfib", "NFIB Small Business Optimism", W["nfib"], v, as_of, s, why, sparkline,
+            display=f"{v}", extra={"previous": prev}, source=src, **fresh))
+    except Exception as e:
+        record_error("nfib", e)
+
+    # ---- 11. China manufacturing PMI --------------------------------------------
+    try:
+        cx = private_entry(manual, "caixin_pmi")
+        if cx:
+            name, v, prev, as_of, sparkline = "China Caixin Manufacturing PMI", cx["value"], cx.get("previous"), cx["asOf"], None
+            src, fresh = "manual (private entry)", {"fresh_days": 45, "half_days": 90}
+        else:
+            # OECD's China balance is the official NBS PMI rescaled: 2 x (PMI - 50)
+            pts = [(d, 50 + x / 2) for d, x in fred_series("CHNBSCICP02STSAM", "2010-01-01")]
+            name, v, prev, as_of = "China Manufacturing PMI (official)", round(pts[-1][1], 1), round(pts[-2][1], 1), pts[-1][0]
+            sparkline = spark(pts, max_points=130, digits=1)
+            src, fresh = "China NBS PMI via OECD/FRED", {}
+        if v >= 50.5:
+            s, why = 1, "China factory activity expanding — leads industrial-metal demand and US multinational/semis revenue."
+        elif v >= 49.5:
+            s, why = 0, "China manufacturing flat."
+        else:
+            s, why = -1, "China factory contraction — global goods demand headwind."
+        if not cx:
+            why += " Official government PMI (large, state-linked firms); the private Caixin/RatingDog survey can read differently."
+        indicators.append(build_indicator(
+            "caixin_pmi", name, W["caixin_pmi"], v, as_of, s, why, sparkline,
+            display=f"{v}", extra={"previous": prev}, source=src, **fresh))
+    except Exception as e:
+        record_error("caixin_pmi", e)
+
+    # ---- 12. Eurozone ESI --------------------------------------------------------
+    try:
+        ov = private_entry(manual, "esi_override") or {}
+        manual_esi = bool(ov)
+        if manual_esi:
+            v, as_of, sparkline, src = ov["value"], ov.get("asOf"), None, "manual (private entry)"
+        else:
+            geo, pairs = eurostat_esi()
             v, as_of = pairs[-1][1], pairs[-1][0]
-            sparkline, src = spark(pairs, max_points=60, digits=1), "DBnomics / Eurostat (EA20)"
+            sparkline, src = spark(pairs, max_points=130, digits=1), f"Eurostat ({geo})"
         if v >= 100:
             s, why = 1, "Eurozone sentiment above long-run average — favorable for US companies with EU revenue exposure."
         elif v >= 95:
@@ -507,14 +605,33 @@ def fetch_macro(cfg):
     except Exception as e:
         record_error("esi", e)
 
-    # A "live" feed whose latest observation went stale is a silent failure
-    # mode (e.g. a frozen DBnomics mirror) — surface it loudly, not just as a badge.
+    # One failed download must not silently change the score: carry the last good
+    # reading forward, aged by its own date.
+    have = {x["id"] for x in indicators}
+    missing = [k for k in W if not k.startswith("_") and k not in have]
+    if missing:
+        try:
+            prev = {x["id"]: x for x in json.loads((HERE / "data.json").read_text())["indicators"]}
+        except Exception:
+            prev = {}
+        for k in missing:
+            old = prev.get(k)
+            if not old or str(old.get("source", "")).startswith("manual"):
+                continue
+            old = dict(old)
+            mult, age, label = staleness(old["asOf"], old.get("freshDays", 95), old.get("halfDays", 150))
+            old.update(staleDays=age, staleness=label, weight=W[k],
+                       effectiveWeight=round(W[k] * (mult if old["signal"] is not None else 0), 3))
+            indicators.append(old)
+            ERRORS.append(f"{k}: today's download failed, showing the last good reading from {old['asOf']}")
+    order = list(W)
+    indicators.sort(key=lambda x: order.index(x["id"]))
+
     for ind in indicators:
         live = not str(ind.get("source", "")).startswith("manual")
         if live and ind["staleness"] == "stale":
-            ERRORS.append(f"{ind['id']}: live feed last observation {ind['asOf']} "
-                          f"({ind['staleDays']}d old) — excluded from composite; source may be frozen "
-                          "(a manual override exists in config.json)")
+            ERRORS.append(f"{ind['id']}: latest observation {ind['asOf']} is {ind['staleDays']} days old, "
+                          "so it is excluded from the score — the source may have moved or stopped")
 
     payload["indicators"] = indicators
     return payload
@@ -954,7 +1071,7 @@ def compute_history(raw, spx_series, weights):
     note = (f"Weekly reconstruction since {start} from today's (revised) data truncated at each "
             "date, not point-in-time vintages. Monthly releases (M2, permits, sentiment) are lagged "
             "by their usual publication delay, so no snapshot uses a number before it was public. "
-            "Manual indicators (ISM, NFIB, Caixin, ESI) have no stored history and are excluded. ")
+            "ISM, NFIB, China PMI and ESI are not part of the reconstruction. ")
     if proxy:
         note += (f"Credit spreads before {proxy['hyStart']} are a stand-in: Moody's Baa–10Y spread "
                  "rescaled to high-yield units, because FRED serves only 3 trailing years of the "
@@ -1334,8 +1451,20 @@ def read_config():
     raise last
 
 
+def merge_private(cfg):
+    """Overlay config.local.json (git-ignored licensed readings) outside public builds."""
+    path = HERE / "config.local.json"
+    if os.environ.get("PTM_PUBLIC") or not path.exists():
+        return cfg
+    try:
+        cfg["manualInputs"].update(json.loads(path.read_text()).get("manualInputs", {}))
+    except Exception as e:
+        record_error("config.local.json", e)
+    return cfg
+
+
 def main():
-    cfg = read_config()
+    cfg = merge_private(read_config())
 
     log("fetching macro indicators…")
     payload = fetch_macro(cfg)
@@ -1374,7 +1503,7 @@ def main():
     except Exception as e:
         record_error("history", e)
 
-    if __import__("os").environ.get("PTM_SKIP_STOCKS"):
+    if os.environ.get("PTM_SKIP_STOCKS"):
         log("PTM_SKIP_STOCKS set — reusing previous stock data")
         try:
             prev = json.loads((HERE / "data.json").read_text())

@@ -2,8 +2,8 @@
 
 **Public, auto-updating link: https://wanderersemporium.github.io/ptm-dashboard/**
 
-A GitHub Actions job (`.github/workflows/deploy.yml`) re-pulls every data source in the cloud each
-morning at ~6:30am ET, recomputes all scores and the history snapshots, and redeploys the page to
+A GitHub Actions job (`.github/workflows/deploy.yml`) is scheduled hourly (GitHub may delay or skip runs).
+It re-pulls every data source in the cloud, recomputes all scores and the history snapshots, and redeploys the page to
 GitHub Pages — no computer needs to be on. Each scheduled run also appends that day's exact readings
 to `vintages.jsonl` (a true point-in-time record for future backtests), and that daily commit keeps
 GitHub from auto-disabling the schedule after 60 idle days. Trigger an off-schedule refresh from the
@@ -29,9 +29,9 @@ A local, self-refreshing dashboard implementing the PTM indicator framework as a
 
 ## Daily / weekly use
 
-Open **http://localhost:8742** (served permanently by the `com.jeremiah.ptm-dashboard.server`
+Open **http://localhost:8742** (served permanently by the server
 LaunchAgent running `serve.py`). Data refreshes itself hourly via the
-`com.jeremiah.ptm-dashboard.fetch` LaunchAgent, and the **↻ Refresh data** button in the top bar
+fetch LaunchAgent, and the **↻ Refresh data** button in the top bar
 triggers an immediate re-pull + full in-place re-render (~30–90 s). Manual fallback:
 
 ```bash
@@ -44,23 +44,20 @@ Note: this folder lives in iCloud-synced Documents; `serve.py` and `fetch_data.p
 re-materialize any file iCloud evicts (`brctl download`) so the automation never trips on
 "Optimize Mac Storage".
 
-## Monthly maintenance — manual inputs
+## Inputs: all automatic
 
-ISM, NFIB, and Caixin are licensed series with no free machine-readable feed. Update them in
-`config.json → manualInputs` after each release (values + `asOf` date):
-
-| Input | Source | Typical release |
+| Input | Automatic source | Notes |
 |---|---|---|
-| ISM Manufacturing PMI (+ New Orders, Inventories) | ismworld.org | 1st business day |
-| ISM Services PMI | ismworld.org | 3rd business day |
-| NFIB Small Business Optimism | nfib.com | ~2nd Tuesday |
-| Caixin Manufacturing PMI | Caixin / S&P Global press release | 1st business day |
-| UMich Index of Consumer Expectations (optional — live UMCSENT proxy used if null) | sca.isr.umich.edu | mid-month prelim |
+| Eurozone ESI | Eurostat API | follows euro-area code changes (EA20, EA21, ...) |
+| NFIB optimism | NFIB Research Center data service | unadjusted; same signal as the adjusted headline in 67 of 70 months, 2021-01 to 2026-10 |
+| China PMI | official NBS PMI, via OECD/FRED | not the Caixin/RatingDog survey, which can read differently |
+| ISM Manufacturing | New York + Philadelphia Fed surveys | stand-in: same side of 50 as ISM in 10 of 12 months, same signal in 7 of 11 |
+| ISM Services | none | no free survey tracks it closely enough; left out of the public score |
 
-**Staleness is handled automatically**: manual entries older than 45 days get half weight; older
-than 90 days they are excluded from the composite (shown grayed with a STALE badge). The dashboard
-never silently trades on dead data. The Eurozone ESI comes live from DBnomics; if that mirror lags
-(>150 days), it too is excluded — you can override it manually via `manualInputs.esi_override`.
+ISM and Caixin/RatingDog figures are licensed and must not be published. To use them privately, put them in
+`config.local.json` (git-ignored, ignored when `PTM_PUBLIC` is set); each is used until 90 days old. If a
+download fails, the last good reading is carried forward and the page says so. If the data itself is more
+than 12 hours old, the page shows a red banner.
 
 ## Customization (all in `config.json`)
 

@@ -2,3 +2,4 @@ logs/
 data.json
 data.js
 __pycache__/
+config.local.json

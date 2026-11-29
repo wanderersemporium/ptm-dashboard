@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <title>PTM Quant Dashboard</title>
-<link rel="stylesheet" href="styles.css?v=5">
+<link rel="stylesheet" href="styles.css?v=6">
 <header class="topbar">
   <div class="topbar-left">
     <h1>PTM Quant Dashboard</h1>
@@ -23,6 +23,7 @@
     <span class="history-date" id="history-date"></span>
     <button id="history-today" class="ghost-btn" hidden>↩ Back to today</button>
   </div>
+  <div id="refresh-note"></div>
   <div id="history-note"></div>
 
   <!-- ============ STAGE 1 ============ -->
@@ -130,12 +131,12 @@
 </main>
 
 <footer class="foot">
-  <p>Sources: FRED (St. Louis Fed) · DBnomics/Eurostat · Yahoo Finance via yfinance · manual entries in
-  <code>config.json</code> (ISM, NFIB, Caixin — licensed series with no free feed; stale entries are
-  auto-downweighted, then excluded). Refresh: <code>python3 fetch_data.py</code>, then reload this page.</p>
+  <p>Sources: FRED (St. Louis Fed), including the New York and Philadelphia Fed manufacturing surveys and the
+  OECD's China series · Eurostat · NFIB Research Center, <cite>Small Business Economic Trends</cite>
+  (© NFIB Research Center) · Yahoo Finance. Every input updates automatically.</p>
   <p>Personal analytical tool. Nothing here is investment advice.</p>
 </footer>
 
 <div id="tooltip" class="tooltip" hidden></div>
-<script src="data.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="data.js?v=6"></script>
+<script src="app.js?v=6"></script>

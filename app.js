@@ -463,10 +463,20 @@ function srcBadge(ind) {
   }
   if (ind.noHistory) {
     const b = el("span", "src-badge stale", "NO HISTORY");
-    b.title = "Manual-entry indicator — no stored historical record";
+    b.title = "Not part of the historical reconstruction";
     return b;
   }
-  const live = /FRED|DBnomics|Eurostat|yfinance/i.test(ind.source || "");
+  if (ind.licensed) {
+    const b = el("span", "src-badge manual", "LICENSED");
+    b.title = "Licensed for private viewing only, so it is not published here";
+    return b;
+  }
+  if (/stand-in/i.test(ind.source || "") && ind.staleness === "fresh") {
+    const b = el("span", "src-badge manual", "STAND-IN");
+    b.title = ind.source;
+    return b;
+  }
+  const live = !/^manual/i.test(ind.source || "manual");
   let cls = live ? "live" : "manual";
   let text = live ? "LIVE" : "MANUAL";
   if (ind.staleness === "aging") { text += ` · ${ind.staleDays}d`; }
@@ -654,7 +664,9 @@ function renderTide(data) {
   if (!noData) gauge(card, t.score);
   card.append(el("p", "tide-guidance", t.guidance));
   const noteBits = [`${t.componentsUsed} of ${t.componentsTotal} indicators in the composite (weight ${t.weightUsed})`];
-  if (t.excluded && t.excluded.length) noteBits.push("excluded as stale/no-data: " + t.excluded.join(", "));
+  if (t.excluded && t.excluded.length) noteBits.push("not in the score: " + t.excluded.join(", "));
+  if (!t._fwd && data.indicators.some((x) => /^manual/.test(x.source || "") && x.effectiveWeight > 0))
+    noteBits.push("includes private readings, so it can differ from the public page");
   card.append(el("div", "meta", noteBits.join(" · ")));
 
   // backtest scoreboard: forward S&P returns from the viewed date
@@ -1229,8 +1241,8 @@ function synthView(data, idx) {
     score: row.s,
     bias: h.biasLabels[row.b],
     guidance: `Historical reconstruction from ${usedIds.length} live-feed indicators. ` +
-      "Manual inputs (ISM, NFIB, Caixin, ESI) have no stored history and are excluded, " +
-      "so historical composites run slightly narrower than today's.",
+      "ISM, NFIB, China PMI and ESI are not part of the reconstruction, " +
+      "so a historical score is not directly comparable with today's.",
     divergence: DIV_META[h.divTypes[row.dv]] || DIV_META.none,
     componentsUsed: usedIds.length,
     componentsTotal: data.indicators.length,
@@ -1375,6 +1387,13 @@ function renderAll(data, histIdx = null) {
     $("#history-note").append(b);
   }
 
+  if (!row && ageHours(data) > STALE_AFTER_HOURS) {
+    const b = el("div", "banner critical");
+    b.append(el("span", "b-ico", "⚠"), el("span", null,
+      `This data was last pulled ${ageText(data)}. The automatic refresh may have stopped, so treat every reading below as out of date.`));
+    $("#history-note").append(b);
+  }
+
   if (!row && data.errors && data.errors.length) {
     const b = el("div", "banner warning");
     b.append(el("span", "b-ico", "◆"), el("span", null, "Some feeds failed on the last fetch: " + data.errors.join(" · ")));
@@ -1382,15 +1401,65 @@ function renderAll(data, histIdx = null) {
   }
 }
 
+const RUN_PAGE = "https://github.com/wanderersemporium/ptm-dashboard/actions/workflows/deploy.yml";
+const STALE_AFTER_HOURS = 12;
+
+const ageHours = (data) => (Date.now() - Date.parse(data.generatedAt)) / 3600000;
+
+function ageText(data) {
+  const h = ageHours(data);
+  if (h < 1) return Math.max(1, Math.round(h * 60)) + " min ago";
+  return h < 48 ? Math.round(h) + " h ago" : Math.round(h / 24) + " days ago";
+}
+
+function refreshNote(cls, text, withRunLink) {
+  const b = el("div", "banner " + cls);
+  b.setAttribute("role", "status");
+  const body = el("span", null, text);
+  if (withRunLink && location.hostname.endsWith("github.io")) {
+    const a = el("a", null, "Owner: run a full re-pull on GitHub");
+    a.href = RUN_PAGE;
+    a.target = "_blank";
+    a.rel = "noopener";
+    body.append(document.createTextNode(" "), a);
+  }
+  b.append(el("span", "b-ico", cls === "good" ? "✓" : cls ? "⚠" : "•"), body);
+  $("#refresh-note").replaceChildren(b);
+}
+
+/** Published pages cannot run the pipeline, so Refresh fetches the newest published data. */
+async function loadNewestPublished(btn) {
+  if (btn.dataset.busy) return;
+  btn.dataset.busy = "1";
+  const label = btn.textContent;
+  btn.textContent = "⟳ Checking…";
+  try {
+    const resp = await fetch("data.json?t=" + Date.now(), { cache: "no-store" });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const fresh = await resp.json();
+    const newer = Date.parse(fresh.generatedAt) > Date.parse(CURRENT.generatedAt);
+    if (newer) renderAll(fresh);
+    refreshNote(newer ? "good" : "", (newer ? "Updated. " : "Already showing the newest published data. ") +
+      "Last pulled " + ageText(fresh) + ".", true);
+  } catch (err) {
+    refreshNote("serious", "Could not load the newest data: " + String(err.message || err));
+  } finally {
+    btn.textContent = label;
+    delete btn.dataset.busy;
+  }
+}
+
 function initRefresh(serverless) {
   const btn = $("#refresh-btn");
   const onLocalServer = ["localhost", "127.0.0.1"].includes(location.hostname);
-  if (serverless || !onLocalServer) {
+  if (serverless) {
     btn.disabled = true;
-    btn.title = onLocalServer
-      ? "Live refresh needs the local server — open http://localhost:8742 instead of the file directly."
-      : "This page refreshes itself automatically every morning (~6:30am ET) — no manual refresh needed.";
-    btn.textContent = onLocalServer ? btn.textContent : "↻ Auto-updates daily";
+    btn.title = "Refresh needs a web address. Open http://localhost:8742 instead of the file directly.";
+    return;
+  }
+  if (!onLocalServer) {
+    btn.title = "Load the newest published data now";
+    btn.addEventListener("click", () => loadNewestPublished(btn));
     return;
   }
   const IDLE = "↻ Refresh data";

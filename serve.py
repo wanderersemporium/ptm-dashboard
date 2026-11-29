@@ -6,7 +6,7 @@ PTM dashboard server: static files + on-demand refresh.
   POST /refresh         → run fetch_data.py in the background (deduped)
   GET  /refresh/status  → {running, startedAt, finishedAt, ok, detail, dataMtime}
 
-Bound to 127.0.0.1 only. Run by the com.jeremiah.ptm-dashboard.server LaunchAgent.
+Bound to 127.0.0.1 only. Run by a per-user LaunchAgent.
 """
 
 import json
