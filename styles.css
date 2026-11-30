@@ -245,6 +245,18 @@ main { max-width: 1240px; margin: 0 auto; padding: 26px 22px 60px; }
 .gauge { margin: 14px 0 4px; }
 .gauge-zones { display: flex; justify-content: space-between; color: var(--ink-2); font-size: 10.5px; letter-spacing: .05em; margin-top: 3px; }
 
+/* ---------- market stress ---------- */
+.stress-cols { display: grid; gap: 10px 32px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.stress-of { color: var(--muted); font-size: 13px; }
+.stress-meter { position: relative; height: 10px; border-radius: 5px; background: var(--div-mid); margin-top: 14px; }
+.stress-fill { height: 100%; border-radius: 5px; background: var(--series-1); }
+.stress-tick { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
+.stress-scale { display: flex; justify-content: space-between; gap: 8px; color: var(--ink-2); font-size: 11px; margin-top: 6px; }
+#stress-card .fwd-returns { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); margin-top: 8px; gap: 12px 16px; }
+#stress-card .fwd-returns .k { letter-spacing: 0; }
+#stress-card .tile-label { margin-top: 4px; }
+@media (max-width: 760px) { .stress-cols { grid-template-columns: minmax(0, 1fr); } }
+
 /* ---------- stat tiles ---------- */
 .tile-label { font-size: 12px; color: var(--ink-2); font-weight: 650; }
 .tile-value { font-size: 26px; font-weight: 650; margin-top: 2px; }

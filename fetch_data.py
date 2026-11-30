@@ -639,7 +639,10 @@ def fetch_macro(cfg):
 
 # ------------------------------------------------------- market vs fundamentals
 
-def spx_long_history(start="2001-06-01"):
+SPX_START = "2001-06-01"   # what the charts and the backtest use
+
+
+def spx_long_history(start="1997-06-01"):
     """Daily S&P 500 closes from Yahoo (^GSPC) — FRED's SP500 is capped at 10 years."""
     import yfinance as yf
     h = yf.Ticker("^GSPC").history(start=start, interval="1d", auto_adjust=False)
@@ -651,12 +654,14 @@ def spx_long_history(start="2001-06-01"):
 
 def fetch_spx():
     try:
-        spx_daily = spx_long_history()
+        # a longer run feeds the market stress card, which ranks against 5 past years
+        spx_all = spx_long_history()
+        spx_daily = [p for p in spx_all if p[0] >= SPX_START]
     except Exception as e:
         # fall back to FRED (trailing 10 years) — backtest history gets shorter
         ERRORS.append(f"spx: Yahoo long history unavailable ({type(e).__name__}) — "
                       "using FRED's 10-year S&P series, so the backtest starts later")
-        spx_daily = fred_series("SP500", "2015-01-01")
+        spx_all = spx_daily = fred_series("SP500", "2015-01-01")
     values = [v for _, v in spx_daily]
     price = values[-1]
     ma200 = sum(values[-200:]) / min(200, len(values))
@@ -690,6 +695,7 @@ def fetch_spx():
         "spark": spark(weekly, max_points=520),
         "sparkMa": spark(ma_weekly, max_points=520),
         "_series": spx_daily,
+        "_series_all": spx_all,
     }
 
 
@@ -1094,6 +1100,104 @@ def compute_history(raw, spx_series, weights):
     }
 
 
+# --------------------------------------------------------------- market stress
+
+# Frozen from a one-off study of weekly S&P data, 1962-2025. The scale was set on
+# 1979-2025 and tested on 1962-78, which had been held back. Context only: it is
+# never part of the Tide Score.
+STRESS_SCALE = {"volMean": 0.501400, "volSd": 0.317931, "gapMean": 3.696872, "gapSd": 7.752028}
+STRESS_Q = [  # 0th..100th percentile of the combined reading, 1979-2025
+    -1.4234, -1.2323, -1.1686, -1.1114, -1.0621, -1.0211, -0.9952, -0.9728, -0.947, -0.9235,
+    -0.9002, -0.8818, -0.8592, -0.8364, -0.824, -0.807, -0.7905, -0.7779, -0.7543, -0.7372,
+    -0.718, -0.7052, -0.6868, -0.6734, -0.6571, -0.6355, -0.6231, -0.6088, -0.5888, -0.5693,
+    -0.5518, -0.5293, -0.51, -0.4941, -0.481, -0.4552, -0.4401, -0.4231, -0.401, -0.3824,
+    -0.362, -0.3455, -0.3242, -0.2869, -0.2624, -0.2351, -0.2143, -0.1931, -0.1675, -0.148,
+    -0.1298, -0.1068, -0.0807, -0.0633, -0.0415, -0.0168, 0.0103, 0.0286, 0.0429, 0.0677,
+    0.0893, 0.1108, 0.1332, 0.1605, 0.1829, 0.2026, 0.2258, 0.2456, 0.2661, 0.293,
+    0.3287, 0.3471, 0.3798, 0.4071, 0.4378, 0.4751, 0.5087, 0.5425, 0.5832, 0.6186,
+    0.6718, 0.7037, 0.7509, 0.8088, 0.8455, 0.883, 0.9274, 0.9753, 1.022, 1.0825,
+    1.1446, 1.2084, 1.2697, 1.3415, 1.4077, 1.4818, 1.5838, 1.7246, 1.9786, 2.3929,
+    3.3005,
+]
+# First week of each separate episode at the 95th percentile or higher:
+# (week, S&P % a year later, deepest further % fall within that year)
+STRESS_RECORD = [
+    ("1966-08-19", 18.4, -8.1),
+    ("1969-08-01", -16.5, -25.9),
+    ("1970-05-01", 28.5, -14.9),
+    ("1973-11-30", -27.1, -35.1),
+    ("1981-09-18", 5.4, -11.9),
+    ("1987-10-23", 14.3, -9.8),
+    ("1990-10-12", 27.1, -0.4),
+    ("1998-09-04", 38.7, -1.5),
+    ("2000-12-22", -12.1, -26.0),
+    ("2002-07-12", 9.0, -15.7),
+    ("2008-01-18", -39.2, -43.2),
+    ("2011-08-19", 26.2, -2.2),
+    ("2018-12-21", 33.4, -2.7),
+    ("2020-03-13", 46.4, -17.5),
+    ("2022-05-13", 2.1, -11.1),
+    ("2025-04-04", 33.7, -1.8),
+]
+STRESS_WEEKS = 260       # volatility is ranked against its own past 5 years
+STRESS_MIN_WEEKS = 104
+
+
+class Stress:
+    """Volatility (ranked against its past 5 years) plus distance below the 200-day average."""
+
+    def __init__(self, series):
+        self.idx = SIdx(series)
+        self.rets = [None] + [math.log(b / a) for (_, a), (_, b) in zip(series, series[1:])]
+
+    def vol(self, day):
+        i = self.idx.pos(day)
+        if i < 21 or self.idx.age(i, day) > DAILY_MAX_AGE:
+            return None
+        w = self.rets[i - 20:i + 1]
+        m = sum(w) / 21
+        return math.sqrt(sum((x - m) ** 2 for x in w) / 20) * math.sqrt(252) * 100
+
+    def at(self, day):
+        i = self.idx.pos(day)
+        now = self.vol(day)
+        if now is None or i < 199:
+            return None
+        d = date.fromisoformat(day)
+        back = (d.weekday() - 4) % 7 or 7     # previous Friday, never the same day
+        past = [self.vol((d - timedelta(days=back + 7 * k)).isoformat()) for k in range(STRESS_WEEKS - 1)]
+        past = [v for v in past if v is not None] + [now]
+        if len(past) < STRESS_MIN_WEEKS:
+            return None
+        vol_rank = sum(v <= now for v in past) / len(past)
+        gap = (self.idx.vals[i] / (sum(self.idx.vals[i - 199:i + 1]) / 200) - 1) * 100
+        s = STRESS_SCALE
+        mix = ((vol_rank - s["volMean"]) / s["volSd"] - (gap - s["gapMean"]) / s["gapSd"]) / 2
+        j = bisect.bisect_right(STRESS_Q, mix)
+        if j == 0:
+            pct = 0.0
+        elif j == len(STRESS_Q):
+            pct = 100.0
+        else:
+            lo, hi = STRESS_Q[j - 1], STRESS_Q[j]
+            pct = j - 1 + (mix - lo) / (hi - lo)
+        return {"pct": math.floor(pct * 10) / 10, "vol": round(now, 1), "volRank": round(vol_rank * 100), "gap": round(gap, 1)}
+
+
+def compute_stress(series, history):
+    """Today's reading, plus one per weekly history row so the history lever can show it."""
+    st = Stress(series)
+    today = st.at(series[-1][0])
+    if today is None:
+        return None
+    for row in (history or {}).get("rows", []):
+        r = st.at(row["d"])
+        if r:
+            row["st"] = [r["pct"], r["vol"], r["volRank"], r["gap"]]
+    return {**today, "asOf": series[-1][0], "cut": 95,
+            "record": [list(r) for r in STRESS_RECORD]}
+
+
 # ----------------------------------------------------------------- composite
 
 def compute_tide(indicators, spx):
@@ -1488,6 +1592,7 @@ def main():
     history = None
     raw = payload.pop("_raw", {})
     spx_series = (spx or {}).pop("_series", None)
+    spx_all = (spx or {}).pop("_series_all", None)
     try:
         if permit_series:
             raw.setdefault("permit", permit_series)
@@ -1503,6 +1608,13 @@ def main():
                 + (f"; credit proxy HY ≈ {px['a']:+.2f} + {px['b']:.2f}×BAA10Y (r={px['r']})" if px else ""))
     except Exception as e:
         record_error("history", e)
+
+    stress = None
+    if spx_all:
+        try:
+            stress = compute_stress(spx_all, history)
+        except Exception as e:
+            record_error("market stress", e)
 
     if os.environ.get("PTM_SKIP_STOCKS"):
         log("PTM_SKIP_STOCKS set — reusing previous stock data")
@@ -1531,6 +1643,7 @@ def main():
         "generatedAtLocal": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z"),
         "tide": tide,
         "spx": spx,
+        "stress": stress,
         "indicators": payload["indicators"],
         "yieldCurveSnapshot": payload.get("yieldCurveSnapshot"),
         "coincident": cl["coincident"],

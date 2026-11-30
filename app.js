@@ -732,6 +732,85 @@ function renderSpx(data) {
     }));
 }
 
+/** Market stress: context only, never part of the Tide Score. */
+function renderStress(data, histRow) {
+  const card = $("#stress-card");
+  const s = data.stress;
+  const tr = el("div", "card-title-row");
+  tr.append(el("h3", null, "Market stress: context, not a buy signal"), el("span", "src-badge", "NOT IN TIDE SCORE"));
+  card.append(tr);
+  if (!s || !isNum(s.pct)) {
+    card.append(el("p", "tile-note", histRow
+      ? "Not available at this date."
+      : "Unavailable: the S&P price history could not be read on the last update."));
+    return;
+  }
+
+  const cols = el("div", "stress-cols");
+  const left = el("div"), right = el("div");
+  cols.append(left, right);
+  card.append(cols);
+
+  // reading + meter
+  const p = Math.floor(s.pct);   // never round up to the marked level
+  const hero = el("div", "tide-hero");
+  hero.append(el("span", "tide-score", String(p)), el("span", "stress-of", "out of 100"));
+  left.append(hero);
+  const meter = el("div", "stress-meter");
+  meter.setAttribute("role", "img");
+  meter.setAttribute("aria-label", `Market stress ${p} out of 100. Past extreme episodes began at ${s.cut}.`);
+  const fill = el("div", "stress-fill");
+  fill.style.width = Math.max(1, Math.min(100, s.pct)) + "%";
+  const tick = el("div", "stress-tick");
+  tick.style.left = s.cut + "%";
+  meter.append(fill, tick);
+  const scale = el("div", "stress-scale");
+  const cutLabel = el("span", "stress-cut", `${s.cut}: past extremes began`);
+  scale.append(el("span", null, "0 calm"), cutLabel);
+  left.append(meter, scale);
+  left.append(el("p", "tide-guidance", (p >= 100 ? "As high as any week" : p <= 0 ? "As low as any week" : `More stressed than ${p}% of weeks`) +
+    " from 1979 to 2025. " + (s.pct >= s.cut
+    ? "That is in the range of the 16 extreme episodes shown here."
+    : "That is below the level of the 16 extreme episodes shown here.")));
+
+  const vix = (data.indicators || []).find((i) => i.id === "vix");
+  const stats = el("div", "fwd-returns");
+  [["Volatility, past month", fmt.num(s.vol, 1) + "%", `higher than ${s.volRank}% of past 5 years`],
+   ["S&P vs 200-day average", fmt.signed(s.gap, 1, "%"), s.gap < 0 ? "below its average" : "above its average"],
+   ["VIX", vix && isNum(vix.value) ? fmt.num(vix.value, 1) : "—", "shown for reference"]].forEach(([k, v, n]) => {
+    const fr = el("div", "fr");
+    fr.append(el("span", "k", k), el("span", "v", v), el("span", "k", n));
+    stats.append(fr);
+  });
+  left.append(stats);
+
+  // track record
+  const rec = s.record || [];
+  const ups = rec.filter((r) => r[1] > 0).length;
+  right.append(el("div", "tile-label", `What happened after readings of ${s.cut} or higher, 1962–2025`));
+  const line = el("p", "tide-guidance");
+  line.append(el("strong", null, `Up a year later in ${ups} of ${rec.length} episodes (${Math.round(ups / rec.length * 100)}%). Any week since 1962: 75%.`),
+    document.createTextNode(" High stress looks like past bottoms, but it did not improve the odds, and it does not say the fall is over."));
+  right.append(line);
+  right.append(el("div", "tile-label", `The ${rec.length - ups} times the S&P was lower a year later`));
+  const fails = el("div", "fwd-returns");
+  rec.filter((r) => r[1] <= 0).forEach(([d, r, f]) => {
+    const fr = el("div", "fr");
+    fr.append(el("span", "k", fmt.date(d)), el("span", "v down", fmt.signed(r, 1, "%")), el("span", "k", `low point ${fmt.signed(f, 0, "%")}`));
+    fr.title = `A year after ${d}: ${fmt.signed(r, 1, "%")}. Deepest further fall within that year: ${fmt.signed(f, 1, "%")}.`;
+    fails.append(fr);
+  });
+  right.append(fails);
+  tableDetails(right, `Data table: all ${rec.length} episodes`,
+    ["First week", "S&P a year later", "Deepest further fall"],
+    rec.map(([d, r, f]) => [d, fmt.signed(r, 1, "%"), fmt.signed(f, 1, "%")]));
+
+  card.append(el("p", "tile-note",
+    "Two inputs, equally weighted: how volatile the S&P has been over the past month compared with its past 5 years, and how far it is below its 200-day average. " +
+    "Correlation with being near a market bottom: 0.58 in 1979–2002, 0.62 in 2003–2025, and 0.47 in 1962–78, which was held back as a test. Bottoms are identified in hindsight." +
+    (histRow ? " The scale and the track record use data through 2025, which nobody had at this date." : "")));
+}
+
 function renderLagging(data) {
   const row = $("#lagging-row");
   const lg = data.lagging || {};
@@ -1277,6 +1356,9 @@ function synthView(data, idx) {
   return {
     ...data,
     indicators, tide, spx,
+    stress: data.stress && row.st
+      ? { ...data.stress, pct: row.st[0], vol: row.st[1], volRank: row.st[2], gap: row.st[3], asOf: dateStr }
+      : null,
     yieldCurveSnapshot: curve,
     coincident: synthCoincident(data, dateStr),
     errors: [],
@@ -1353,7 +1435,7 @@ function renderAll(data, histIdx = null) {
   const view = row ? synthView(data, CURRENT_HIST) : liveView(data);
 
   for (const id of ["#indicator-grid", "#indicator-table", "#curve-chart", "#coincident-row",
-    "#divergence-banner", "#tide-card", "#spx-card", "#lagging-row", "#history-note"]) {
+    "#divergence-banner", "#tide-card", "#spx-card", "#stress-card", "#lagging-row", "#history-note"]) {
     $(id).replaceChildren();
   }
   const detail = $("#stock-detail");
@@ -1369,6 +1451,7 @@ function renderAll(data, histIdx = null) {
   renderCoincident(view);
   renderTide(view);
   renderSpx(view);
+  renderStress(view, row);
   renderLagging(data);          // lagging + screen always show current data
   renderScreen(data);
   renderHistoryChart(data, CURRENT_HIST);
