@@ -1405,6 +1405,377 @@ function synthView(data, idx) {
   };
 }
 
+/* ---------- scrollable history: Tide Score, market stress and the S&P 500 ---------- */
+
+const HX_RANGES = [["1Y", 1], ["3Y", 3], ["5Y", 5], ["10Y", 10], ["All", 0]];
+// View state survives re-renders (moving the History lever, refreshing the data).
+// `end` is the row at the right edge of the view; null means "stay on the latest week".
+const hx = { years: 5, end: null, lastMark: null };
+try {
+  const y = Number(localStorage.getItem("ptm-history-years"));
+  if (HX_RANGES.some((r) => r[1] === y) && localStorage.getItem("ptm-history-years") !== null) hx.years = y;
+} catch (e) { /* storage unavailable: use the default */ }
+
+/** Stretches of days at the marked stress level, as row positions, merged when a week or less apart. */
+function hxBands(hits, dates) {
+  const t = dates.map((d) => Date.parse(d));
+  const pos = (ms) => {
+    if (ms <= t[0]) return 0;
+    let lo = 0, hi = t.length - 1;
+    if (ms >= t[hi]) return hi;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (t[m] <= ms) lo = m; else hi = m; }
+    return lo + (ms - t[lo]) / (t[hi] - t[lo]);
+  };
+  const out = [];
+  for (const [d] of hits || []) {
+    const ms = Date.parse(d);
+    if (ms < t[0]) continue;
+    const prev = out[out.length - 1];
+    if (prev && ms - prev.ms <= 7 * 86400000) { prev.ms = ms; prev.b = pos(ms); }
+    else out.push({ a: pos(ms), b: pos(ms), ms });
+  }
+  return out;
+}
+
+function historyExplorer(host, data, histIdx, onPick) {
+  const h = data.history, rows = h.rows, N = rows.length;
+  const dates = rows.map((r) => r.d);
+  const cut = (data.stress && data.stress.cut) || 95;
+  const panels = [
+    { key: "tide", label: "Tide Score", color: "var(--series-1)", h: 128, get: (r) => r.s, domain: [-100, 100], ticks: [-50, 0, 50], f: (v) => fmt.signed(v, 1), tf: (v) => fmt.signed(v, 0) },
+    { key: "stress", label: "Market stress", color: "var(--series-3)", h: 104, get: (r) => (r.st ? r.st[0] : null), domain: [0, 102], ticks: [0, 50, cut], f: (v) => String(Math.floor(v)), tf: (v) => fmt.num(v, 0), cut },
+    { key: "spx", label: "S&P 500", color: "var(--series-2)", h: 128, get: (r) => r.x[0], f: (v) => fmt.num(v, 0), tf: (v) => fmt.num(v, 0), note: " · scale fits the dates shown" },
+  ];
+  for (const p of panels) p.vals = rows.map(p.get);
+  const bands = hxBands(data.stress && data.stress.hits, dates);
+
+  const span = () => Math.min(N - 1, hx.years ? hx.years * 52.18 : N - 1);
+  const endIdx = () => Math.max(span(), Math.min(N - 1, hx.end === null ? N - 1 : hx.end));
+
+  // keep a newly chosen date in view
+  if (histIdx !== hx.lastMark) {
+    if (histIdx === null) hx.end = null;
+    else if (histIdx < endIdx() - span() || histIdx > endIdx()) hx.end = histIdx + span() / 2;
+    hx.lastMark = histIdx;
+  }
+
+  const controls = el("div", "hx-controls");
+  const ranges = el("div", "hx-group");
+  ranges.setAttribute("role", "group");
+  ranges.setAttribute("aria-label", "How much history to show at once");
+  const rangeBtns = HX_RANGES.map(([label, years]) => {
+    const b = el("button", "ghost-btn", label);
+    b.type = "button";
+    b.addEventListener("click", () => {
+      const mid = endIdx() - span() / 2, atEnd = hx.end === null;
+      hx.years = years;
+      try { localStorage.setItem("ptm-history-years", String(years)); } catch (e) { /* ignore */ }
+      hx.end = atEnd ? null : mid + span() / 2;
+      api.refresh();
+    });
+    ranges.append(b);
+    return [b, years];
+  });
+  const nav = el("div", "hx-group");
+  const navBtn = (text, title, fn) => {
+    const b = el("button", "ghost-btn", text);
+    b.type = "button";
+    b.title = title;
+    b.addEventListener("click", fn);
+    nav.append(b);
+    return b;
+  };
+  const older = navBtn("◀ Older", "Scroll back in time", () => { hx.end = endIdx() - span() * 0.8; api.refresh(); });
+  const newer = navBtn("Newer ▶", "Scroll forward in time", () => {
+    const e = endIdx() + span() * 0.8;
+    hx.end = e >= N - 1 ? null : e;
+    api.refresh();
+  });
+  const latest = navBtn("Latest", "Jump to the most recent week", () => { hx.end = null; api.refresh(); });
+  controls.append(ranges, nav);
+
+  const readout = el("div", "hx-readout");
+  readout.setAttribute("aria-live", "polite");
+  const rDate = el("strong", "hx-date");
+  readout.append(rDate);
+  const rVals = panels.map((p) => {
+    const s = el("span", "hx-val"), sw = el("span", "swatch-line"), v = el("strong");
+    sw.style.borderTopColor = p.color;
+    s.append(sw, document.createTextNode(p.label + " "), v);
+    readout.append(s);
+    return v;
+  });
+  const setReadout = (i) => {
+    rDate.textContent = dates[i] + (i === histIdx ? " (viewing)" : "");
+    panels.forEach((p, k) => { rVals[k].textContent = isNum(p.vals[i]) ? p.f(p.vals[i]) : "—"; });
+  };
+
+  const mount = el("div");
+  host.append(controls, readout, mount);
+  const key = el("div", "legend");
+  const bk = el("span", "key");
+  bk.append(el("span", "hx-band-key"), document.createTextNode(`Shaded: days with market stress at ${cut} or higher`));
+  key.append(bk);
+  host.append(key);
+
+  const api = { refresh() {} };
+
+  responsiveMount(mount, (W) => {
+    const padL = 44, padR = 12, titleH = 18, gapH = 8, axisH = 18;
+    const pw = W - padL - padR;
+    let top = 0;
+    for (const p of panels) { p.y0 = top + titleH; p.y1 = p.y0 + p.h; top = p.y1 + gapH; }
+    const H = top - gapH + axisH, bottom = H - axisH;
+
+    const root = el("div");
+    const wrap = el("div", "hx-scroll");
+    wrap.tabIndex = 0;
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", "Scrollable weekly history of the Tide Score, market stress and the S&P 500. Arrow keys move one week, Page Up and Page Down scroll, Home and End jump, Enter opens that date.");
+    const spacer = el("div", "hx-spacer");
+    spacer.style.height = H + "px";
+    const view = el("div", "hx-view");
+    view.style.width = W + "px";
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H });
+    view.append(svg);
+    spacer.append(view);
+    wrap.append(spacer);
+
+    // overview strip: all of history with the visible window marked
+    const OH = 46;
+    const ov = svgEl("svg", { viewBox: `0 0 ${W} ${OH}`, width: W, height: OH, "aria-hidden": "true", class: "hx-overview" });
+    const ox = (i) => padL + (i / (N - 1)) * pw;
+    const spx = panels[2].vals.filter(isNum);
+    const oLo = Math.log(Math.min(...spx)), oHi = Math.log(Math.max(...spx));
+    const oy = (v) => 4 + (1 - (Math.log(v) - oLo) / (oHi - oLo || 1)) * (OH - 18);
+    for (const b of bands) ov.append(svgEl("rect", { x: ox(b.a) - 0.5, y: 0, width: Math.max(1.5, ox(b.b) - ox(b.a) + 1), height: OH - 12, class: "hx-band" }));
+    let od = "";
+    panels[2].vals.forEach((v, i) => { if (isNum(v)) od += (od ? "L" : "M") + ox(i).toFixed(1) + "," + oy(v).toFixed(1); });
+    ov.append(svgEl("path", { d: od, fill: "none", stroke: "var(--muted)", "stroke-width": 1.2 }));
+    if (isNum(histIdx)) ov.append(svgEl("line", { x1: ox(histIdx), x2: ox(histIdx), y1: 0, y2: OH - 12, stroke: "var(--ink)", "stroke-width": 1.5 }));
+    const win = svgEl("rect", { y: 0.5, height: OH - 13, rx: 4, class: "hx-window" });
+    ov.append(win);
+    const yr = (d) => Number(d.slice(0, 4));
+    for (let y = yr(dates[0]), every = pw < 480 ? 5 : 2; y <= yr(dates[N - 1]); y++) {
+      if (y % every) continue;
+      const i = dates.findIndex((d) => yr(d) === y);
+      const t = svgEl("text", { x: ox(i), y: OH - 1, "text-anchor": "middle", "font-size": 10, fill: "var(--muted)" });
+      t.textContent = y;
+      ov.append(t);
+    }
+
+    let a = 0, b = 1, curIdx = -1;
+    const x = (i) => padL + ((i - a) / (b - a)) * pw;
+    let cross = null, dots = [];
+
+    function draw() {
+      svg.replaceChildren();
+      const i0 = Math.max(0, Math.floor(a)), i1 = Math.min(N - 1, Math.ceil(b));
+      const clip = svgEl("clipPath", { id: "hx-clip" });
+      clip.append(svgEl("rect", { x: padL, y: 0, width: pw, height: H }));
+      svg.append(clip);
+
+      // shared time axis
+      const pxMonth = pw / ((b - a) / 4.348);
+      const step = [1, 3, 6, 12, 24, 60].find((m) => m * pxMonth >= 58) || 120;
+      const bucket = (i) => { const d = dates[i]; return Math.floor((yr(d) * 12 + Number(d.slice(5, 7)) - 1) / step); };
+      for (let i = Math.max(1, i0); i <= i1; i++) {
+        if (bucket(i) === bucket(i - 1) || x(i) < padL || x(i) > W - padR) continue;
+        svg.append(svgEl("line", { x1: x(i), x2: x(i), y1: panels[0].y0, y2: bottom, stroke: "var(--grid)", "stroke-width": 1 }));
+        if (x(i) < padL + 8 || x(i) > W - padR - 8) continue;
+        const t = svgEl("text", { x: x(i), y: H - 4, "text-anchor": "middle", "font-size": 10, fill: "var(--muted)" });
+        t.textContent = step >= 12 ? dates[i].slice(0, 4) : dates[i].slice(0, 7);
+        svg.append(t);
+      }
+
+      const plot = svgEl("g", { "clip-path": "url(#hx-clip)" });
+      for (const bd of bands) {
+        if (bd.b < a - 1 || bd.a > b + 1) continue;
+        const x0 = x(bd.a), w = Math.max(2, x(bd.b) - x0);
+        for (const p of panels) plot.append(svgEl("rect", { x: x0 - 1, y: p.y0, width: w + 1, height: p.h, class: "hx-band" }));
+      }
+      svg.append(plot);
+
+      dots = [];
+      for (const p of panels) {
+        const t = svgEl("text", { x: padL, y: p.y0 - 5, "font-size": 12, "font-weight": 650, fill: "var(--ink-2)" });
+        t.textContent = p.label;
+        if (p.note) {
+          const n = svgEl("tspan", { "font-weight": 400, fill: "var(--muted)", "font-size": 11 });
+          n.textContent = p.note;
+          t.append(n);
+        }
+        svg.append(t);
+        let [lo, hi] = p.domain || [0, 0], ticks = p.ticks;
+        if (!p.domain) {
+          const v = p.vals.slice(i0, i1 + 1).filter(isNum);
+          lo = Math.min(...v); hi = Math.max(...v);
+          const pad = (hi - lo || 1) * 0.07;
+          lo -= pad; hi += pad;
+          ticks = niceTicks(lo, hi, 3);
+        }
+        p.y = (v) => p.y1 - ((v - lo) / (hi - lo)) * p.h;
+        for (const tk of ticks) {
+          const strong = (p.key === "tide" && tk === 0) || tk === p.cut;
+          svg.append(svgEl("line", { x1: padL, x2: W - padR, y1: p.y(tk), y2: p.y(tk), stroke: strong ? "var(--baseline)" : "var(--grid)", "stroke-width": 1, ...(tk === p.cut ? { "stroke-dasharray": "4 3" } : {}) }));
+          const lb = svgEl("text", { x: padL - 6, y: p.y(tk) + 3.5, "text-anchor": "end", "font-size": 10, fill: "var(--muted)" });
+          lb.textContent = p.tf(tk);
+          svg.append(lb);
+        }
+        let d = "", on = false;
+        for (let i = i0; i <= i1; i++) {
+          const v = p.vals[i];
+          if (!isNum(v)) { on = false; continue; }
+          d += (on ? "L" : "M") + x(i).toFixed(1) + "," + p.y(v).toFixed(1);
+          on = true;
+        }
+        const g = svgEl("g", { "clip-path": "url(#hx-clip)" });
+        g.append(svgEl("path", { d: d || "M0,0", fill: "none", stroke: p.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+        svg.append(g);
+        const dot = svgEl("circle", { r: 4.5, "stroke-width": 2, stroke: "var(--surface)", fill: p.color, visibility: "hidden" });
+        dots.push(dot);
+      }
+
+      if (isNum(histIdx) && histIdx >= a - 0.01 && histIdx <= b + 0.01) {
+        svg.append(svgEl("line", { x1: x(histIdx), x2: x(histIdx), y1: panels[0].y0, y2: bottom, stroke: "var(--ink)", "stroke-width": 1.5, class: "hx-mark" }));
+        panels.forEach((p) => {
+          if (isNum(p.vals[histIdx])) svg.append(svgEl("circle", { cx: x(histIdx), cy: p.y(p.vals[histIdx]), r: 4, fill: p.color, stroke: "var(--surface)", "stroke-width": 2 }));
+        });
+      }
+      cross = svgEl("line", { y1: panels[0].y0, y2: bottom, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" });
+      svg.append(cross, ...dots);
+      win.setAttribute("x", ox(a));
+      win.setAttribute("width", Math.max(4, ox(b) - ox(a)));
+    }
+
+    const restIdx = () => (isNum(histIdx) && histIdx >= a && histIdx <= b ? histIdx : Math.min(N - 1, Math.floor(b + 1e-6)));
+    function hide() {
+      curIdx = -1;
+      cross.setAttribute("visibility", "hidden");
+      dots.forEach((d) => d.setAttribute("visibility", "hidden"));
+      tooltip.hide();
+      setReadout(restIdx());
+    }
+    function showAt(i, cx, cy) {
+      curIdx = Math.max(Math.ceil(a - 1e-6), Math.min(Math.floor(b + 1e-6), i));
+      cross.setAttribute("x1", x(curIdx));
+      cross.setAttribute("x2", x(curIdx));
+      cross.setAttribute("visibility", "visible");
+      panels.forEach((p, k) => {
+        const v = p.vals[curIdx];
+        dots[k].setAttribute("visibility", isNum(v) ? "visible" : "hidden");
+        if (isNum(v)) { dots[k].setAttribute("cx", x(curIdx)); dots[k].setAttribute("cy", p.y(v)); }
+      });
+      setReadout(curIdx);
+      const r = wrap.getBoundingClientRect();
+      tooltip.show(ttRows(dates[curIdx], panels.map((p) => ({ label: p.label, color: p.color, value: isNum(p.vals[curIdx]) ? p.f(p.vals[curIdx]) : "—" }))),
+        cx !== undefined ? cx : r.left + x(curIdx), cy !== undefined ? cy : r.top + 60);
+    }
+    const idxAt = (clientX) => Math.round(a + ((clientX - wrap.getBoundingClientRect().left - padL) / pw) * (b - a));
+
+    function apply() {
+      const s = span();
+      b = endIdx();
+      a = b - s;
+      draw();
+      hide();
+      for (const [btn, y] of rangeBtns) btn.setAttribute("aria-pressed", String(y === hx.years));
+      older.disabled = a <= 0.01;
+      newer.disabled = latest.disabled = b >= N - 1 - 0.01;
+    }
+    // hx state -> native scroll position
+    function place() {
+      const s = span();
+      spacer.style.width = Math.max(W, padL + padR + (pw * (N - 1)) / s) + "px";
+      apply();
+      wrap.scrollLeft = (a * pw) / s;
+    }
+    // native scrolling (trackpad, touch, scrollbar) -> hx state
+    wrap.addEventListener("scroll", () => {
+      if (!wrap.isConnected || !wrap.clientWidth) return;   // a chart that was just replaced still reports a scroll
+      const s = span(), na = (wrap.scrollLeft * s) / pw;
+      if (Math.abs(na - a) * (pw / s) < 1.5) return;   // our own placement, rounded to a pixel
+      const atEnd = wrap.scrollLeft >= wrap.scrollWidth - wrap.clientWidth - 1.5;
+      hx.end = atEnd ? null : na + s;
+      apply();
+    });
+
+    let drag = null;
+    wrap.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType === "mouse" && ev.button === 0) drag = { x: ev.clientX, left: wrap.scrollLeft, moved: false, id: ev.pointerId };
+      else drag = null;
+    });
+    wrap.addEventListener("pointermove", (ev) => {
+      if (drag && ev.pointerId === drag.id && (ev.buttons & 1)) {
+        const dx = ev.clientX - drag.x;
+        if (!drag.moved && Math.abs(dx) > 4) { drag.moved = true; wrap.setPointerCapture(ev.pointerId); wrap.classList.add("dragging"); }
+        if (drag.moved) { wrap.scrollLeft = drag.left - dx; return; }
+      }
+      if (ev.pointerType !== "touch") showAt(idxAt(ev.clientX), ev.clientX, ev.clientY);
+    });
+    const endDrag = () => { wrap.classList.remove("dragging"); if (drag && !drag.moved) drag = null; };
+    wrap.addEventListener("pointerup", endDrag);
+    wrap.addEventListener("pointercancel", () => { wrap.classList.remove("dragging"); drag = null; });
+    wrap.addEventListener("pointerleave", () => { if (!drag || !drag.moved) hide(); });
+    wrap.addEventListener("click", (ev) => {
+      if (drag && drag.moved) { drag = null; return; }   // the end of a drag, not a pick
+      const px = ev.clientX - wrap.getBoundingClientRect().left;
+      if (px < padL - 6) return;
+      tooltip.hide();
+      onPick(Math.max(0, Math.min(N - 1, idxAt(ev.clientX))));
+    });
+    wrap.addEventListener("blur", hide);
+    wrap.addEventListener("keydown", (ev) => {
+      const cur = curIdx < 0 ? restIdx() : curIdx;
+      const move = (i) => {
+        i = Math.max(0, Math.min(N - 1, i));
+        if (i < a) { hx.end = i + span(); place(); } else if (i > b) { hx.end = i >= N - 1 ? null : i; place(); }
+        showAt(i);
+      };
+      const k = ev.key;
+      if (k === "ArrowLeft") move(cur - 1);
+      else if (k === "ArrowRight") move(cur + 1);
+      else if (k === "PageUp") older.click();
+      else if (k === "PageDown") newer.click();
+      else if (k === "Home") { hx.end = 0; place(); }
+      else if (k === "End") { hx.end = null; place(); }
+      else if (k === "Enter" && curIdx >= 0) { const i = curIdx; tooltip.hide(); hx.refocus = true; onPick(i); }
+      else if (k === "Escape") hide();
+      else return;
+      ev.preventDefault();
+    });
+
+    // overview: drag the window, or press anywhere to jump there
+    let grab = null;
+    const ovIdx = (ev) => ((ev.clientX - ov.getBoundingClientRect().left - padL) / pw) * (N - 1);
+    const moveWin = (mid) => {
+      const e = mid + span() / 2;
+      hx.end = e >= N - 1 - 0.5 ? null : Math.max(span(), e);
+      place();
+    };
+    ov.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      const i = ovIdx(ev), mid = (a + b) / 2;
+      grab = i >= a && i <= b ? i - mid : 0;
+      ov.setPointerCapture(ev.pointerId);
+      moveWin(i - grab);
+    });
+    ov.addEventListener("pointermove", (ev) => { if (grab !== null) moveWin(ovIdx(ev) - grab); });
+    const drop = () => { grab = null; };
+    ov.addEventListener("pointerup", drop);
+    ov.addEventListener("pointercancel", drop);
+
+    api.refresh = place;
+    root.append(wrap, ov);
+    apply();
+    queueMicrotask(() => {   // the scroll position can only be set once this is in the page
+      place();
+      if (hx.refocus) { hx.refocus = false; wrap.focus({ preventScroll: true }); }   // keep keyboard users in place
+    });
+    return root;
+  });
+}
+
 function renderHistoryChart(data, histIdx) {
   const cardEl = $("#tide-history-card");
   const host = $("#tide-history");
@@ -1413,21 +1784,10 @@ function renderHistoryChart(data, histIdx) {
   cardEl.hidden = false;
   host.replaceChildren();
   $("#history-since").textContent = "WEEKLY · SINCE " + h.rows[0].d.slice(0, 4);
-  const dates = h.rows.map((r) => r.d);
-  const pick = (i) => setHistory(i >= h.rows.length - 1 ? null : i);
-  host.append(el("div", "tile-label", "Tide Score (weekly, live-feed indicators)"));
-  const c1 = el("div");
-  lineChart(c1, [{ label: "Tide Score", color: "var(--series-1)", dates, values: h.rows.map((r) => r.s) }],
-    { height: 110, yFmt: (v) => fmt.signed(v, 0), markIndex: histIdx, onPick: pick, ariaLabel: "Tide score weekly history" });
-  host.append(c1);
-  host.append(el("div", "tile-label", "S&P 500 (weekly)"));
-  const c2 = el("div");
-  lineChart(c2, [{ label: "S&P 500", color: "var(--series-2)", dates, values: h.rows.map((r) => r.x[0]) }],
-    { height: 110, yFmt: (v) => fmt.num(v, 0), markIndex: histIdx, onPick: pick, ariaLabel: "S&P 500 weekly history" });
-  host.append(c2);
+  historyExplorer(host, data, histIdx, (i) => setHistory(i >= h.rows.length - 1 ? null : i));
   tableDetails(host, "Data table — weekly snapshots (last 26)",
-    ["Week", "Tide", "Bias", "S&P 500", "S&P +3m", "S&P +6m"],
-    h.rows.slice(-26).map((r) => [r.d, fmt.signed(r.s, 1), h.biasLabels[r.b], fmt.num(r.x[0], 0),
+    ["Week", "Tide", "Bias", "Stress", "S&P 500", "S&P +3m", "S&P +6m"],
+    h.rows.slice(-26).map((r) => [r.d, fmt.signed(r.s, 1), h.biasLabels[r.b], r.st ? Math.floor(r.st[0]) : null, fmt.num(r.x[0], 0),
       isNum(r.f[1]) ? fmt.signed(r.f[1], 1, "%") : "—", isNum(r.f[2]) ? fmt.signed(r.f[2], 1, "%") : "—"]));
 }
 

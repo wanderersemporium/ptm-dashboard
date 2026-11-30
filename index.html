@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PTM Quant Dashboard</title>
-<link rel="stylesheet" href="styles.css?v=9">
+<link rel="stylesheet" href="styles.css?v=10">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌊</text></svg>">
 </head>
 <body>
@@ -93,9 +93,9 @@
     </div>
     <div class="panel-row">
       <div class="card wide" id="tide-history-card" hidden>
-        <div class="card-title-row"><h3>Tide Score history vs the S&amp;P 500 — the backtest at a glance</h3><span class="src-badge live" id="history-since">WEEKLY</span></div>
+        <div class="card-title-row"><h3>Tide Score, market stress and the S&amp;P 500: scroll through the past</h3><span class="src-badge live" id="history-since">WEEKLY</span></div>
         <div id="tide-history"></div>
-        <p class="tile-note">Click either chart (or drag the History lever above) to jump the whole dashboard to that date. Picking out hits by eye is misleading, because stocks rise in most periods whatever the score says.</p>
+        <p class="tile-note">Swipe, drag or scroll sideways to move through time, or drag the strip underneath. Click a date to jump the whole dashboard to it. The Tide Score here is the historical version (7 indicators), so its latest point can differ from the live score above. Picking out hits by eye is misleading, because stocks rise in most periods whatever the score says.</p>
       </div>
     </div>
     <h3 class="strip-label">Lagging context — historical record only, never traded on directly</h3>
@@ -148,7 +148,7 @@
 </footer>
 
 <div id="tooltip" class="tooltip" hidden></div>
-<script src="data.js?v=9"></script>
-<script src="app.js?v=9"></script>
+<script src="data.js?v=10"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

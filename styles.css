@@ -13,6 +13,7 @@
   --border:      rgba(11, 11, 11, 0.10);
   --series-1:    #2a78d6;   /* blue  — primary series */
   --series-2:    #1baf7a;   /* aqua  — second series */
+  --series-3:    #eb6834;   /* orange — market stress */
   --div-pos:     #2a78d6;   /* diverging blue pole */
   --div-neg:     #e34948;   /* diverging red pole  */
   --div-mid:     #f0efec;
@@ -39,6 +40,7 @@
     --border:     rgba(255, 255, 255, 0.10);
     --series-1:   #3987e5;
     --series-2:   #199e70;
+    --series-3:   #d95926;
     --div-pos:    #3987e5;
     --div-neg:    #e66767;
     --div-mid:    #383835;
@@ -61,6 +63,7 @@
   --border:     rgba(255, 255, 255, 0.10);
   --series-1:   #3987e5;
   --series-2:   #199e70;
+  --series-3:   #d95926;
   --div-pos:    #3987e5;
   --div-neg:    #e66767;
   --div-mid:    #383835;
@@ -249,15 +252,39 @@ main { max-width: 1240px; margin: 0 auto; padding: 26px 22px 60px; }
 .stress-cols { display: grid; gap: 10px 32px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .stress-of { color: var(--muted); font-size: 13px; }
 .stress-meter { position: relative; height: 10px; border-radius: 5px; background: var(--div-mid); margin-top: 14px; }
-.stress-fill { height: 100%; border-radius: 5px; background: var(--series-1); }
+.stress-fill { height: 100%; border-radius: 5px; background: var(--series-3); }
 .stress-tick { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
 .stress-scale { display: flex; justify-content: space-between; gap: 8px; color: var(--ink-2); font-size: 11px; margin-top: 6px; }
 #stress-card .fwd-returns { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); margin-top: 8px; gap: 12px 16px; }
 #stress-card .fwd-returns .k { letter-spacing: 0; }
 #stress-card .tile-label { margin-top: 4px; }
-.stress-last { margin: 10px 0; padding: 8px 12px 10px; border-radius: 8px; background: color-mix(in srgb, var(--series-1) 6%, transparent); }
+.stress-last { margin: 10px 0; padding: 8px 12px 10px; border-radius: 8px; background: color-mix(in srgb, var(--series-3) 8%, transparent); }
 .stress-when { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 19px; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) { .stress-cols { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- scrollable history ---------- */
+.hx-controls { display: flex; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin: 4px 0 8px; }
+.hx-group { display: flex; gap: 6px; flex-wrap: wrap; }
+.hx-group .ghost-btn { min-height: 30px; }
+.hx-group .ghost-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--series-1) 14%, transparent); border-color: var(--series-1); color: var(--ink); font-weight: 650; }
+.hx-readout { display: flex; align-items: baseline; gap: 4px 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; margin-bottom: 6px; }
+.hx-date { color: var(--ink); min-width: 84px; }
+.hx-val { display: inline-flex; align-items: center; gap: 5px; white-space: pre; }
+.hx-val strong { color: var(--ink); }
+.hx-val .swatch-line { width: 14px; height: 0; border-top: 2.5px solid; border-radius: 2px; }
+.hx-scroll { overflow-x: auto; overflow-y: hidden; position: relative; cursor: grab; overscroll-behavior-x: contain; border-radius: 6px; }
+/* the strip underneath is the scrollbar; the native one covers the date labels */
+.hx-scroll { scrollbar-width: none; }
+.hx-scroll::-webkit-scrollbar { display: none; }
+.hx-scroll.dragging { cursor: grabbing; user-select: none; }
+.hx-scroll:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.hx-spacer { position: relative; }
+.hx-view { position: sticky; left: 0; }
+.hx-view svg { display: block; user-select: none; }
+.hx-band { fill: var(--series-3); opacity: .2; }
+.hx-overview { display: block; margin-top: 8px; cursor: grab; touch-action: none; }
+.hx-window { fill: var(--series-1); fill-opacity: .14; stroke: var(--series-1); stroke-width: 1.5; }
+.hx-band-key { width: 14px; height: 10px; border-radius: 2px; background: color-mix(in srgb, var(--series-3) 25%, transparent); }
 
 /* ---------- stat tiles ---------- */
 .tile-label { font-size: 12px; color: var(--ink-2); font-weight: 650; }
