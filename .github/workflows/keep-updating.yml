@@ -1,0 +1,60 @@
+name: Keep the page updating
+
+# Safety net for GitHub's own timer, which sometimes skips many hours.
+# Every update (deploy.yml) starts this countdown when it finishes. The wait is the
+# "wait timer" on the update-countdown environment (360 minutes), so nothing runs
+# while it counts. A newer update cancels this countdown and starts a fresh one; if
+# none arrives, this starts the next update itself.
+#
+# OFF SWITCH: Actions tab > "Keep the page updating" > "..." > Disable workflow.
+# Re-enable it the same way; the next update starts the countdown again.
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_minutes:
+        description: "Refuse to act before this many minutes have passed (lower it only for testing)"
+        default: "300"
+
+permissions:
+  actions: write
+
+concurrency:
+  group: keep-updating      # only one countdown can exist
+  cancel-in-progress: true
+
+jobs:
+  countdown:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: update-countdown
+    steps:
+      - name: Start the next update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIN_MINUTES: ${{ inputs.min_minutes }}
+        run: |
+          set -euo pipefail
+          case "$MIN_MINUTES" in
+            ''|*[!0-9]*) echo "::error::min_minutes must be a whole number"; exit 1 ;;
+          esac
+          state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/keep-updating.yml" --jq .state)"
+          if [ "$state" != "active" ]; then
+            echo "Switched off ($state); not starting another update."
+            exit 0
+          fi
+          # If the environment is ever deleted, GitHub silently recreates it with no
+          # wait, which would turn this into a fast endless loop. Refuse instead.
+          started="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)"
+          waited=$(( ($(date -u +%s) - $(date -u -d "$started" +%s)) / 60 ))
+          if [ "$waited" -lt "$MIN_MINUTES" ]; then
+            echo "::error::Waited only $waited of at least $MIN_MINUTES minutes. Is the wait timer on the update-countdown environment missing?"
+            exit 1
+          fi
+          echo "No update for $waited minutes; starting one."
+          for i in 1 2 3; do
+            gh workflow run deploy.yml -R "$GITHUB_REPOSITORY" --ref main && exit 0
+            sleep 30
+          done
+          echo "::error::Could not start the update"
+          exit 1

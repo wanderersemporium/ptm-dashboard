@@ -78,3 +78,23 @@ jobs:
           git add vintages.jsonl
           git commit -m "Daily vintage $(date +%F)" || exit 0
           git pull --rebase --quiet && git push
+
+  # Restart the countdown to the next update, even when this one failed, so one bad
+  # run cannot break the chain. See keep-updating.yml (including its off switch).
+  restart-countdown:
+    needs: build-and-deploy
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Restart the countdown to the next update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3; do
+            gh workflow run keep-updating.yml -R "$GITHUB_REPOSITORY" --ref main && exit 0
+            sleep 15
+          done
+          echo "::warning::Countdown not started (switched off, or GitHub refused)"
