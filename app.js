@@ -732,6 +732,28 @@ function renderSpx(data) {
     }));
 }
 
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+/** Most recent run of days at the marked level on or before `asOf`. Runs are split, as in
+ *  the study, when more than 26 weeks pass without one. */
+function lastStressRun(hits, asOf) {
+  const past = (hits || []).filter((h) => h[0] <= asOf);
+  if (!past.length) return null;
+  let i = past.length - 1;
+  while (i > 0 && daysBetween(past[i - 1][0], past[i][0]) <= 26 * 7) i--;
+  const run = past.slice(i);
+  const peak = run.reduce((a, b) => (b[1] > a[1] ? b : a));
+  return { first: run[0][0], last: run[run.length - 1][0], days: run.length, peak, prev: i > 0 ? past[i - 1][0] : null };
+}
+
+function agoText(days, histRow) {
+  const word = histRow ? "earlier" : "ago";
+  if (days <= 0) return histRow ? "that day" : "today";
+  if (days < 60) return `${days} day${days === 1 ? "" : "s"} ${word}`;
+  if (days < 730) return `${Math.round(days / 30.44)} months ${word}`;
+  return `${(days / 365.25).toFixed(1)} years ${word}`;
+}
+
 /** Market stress: context only, never part of the Tide Score. */
 function renderStress(data, histRow) {
   const card = $("#stress-card");
@@ -773,6 +795,24 @@ function renderStress(data, histRow) {
     ? "That is in the range of the 16 extreme episodes shown here."
     : "That is below the level of the 16 extreme episodes shown here.")));
 
+  const run = lastStressRun(s.hits, s.asOf);
+  const last = el("div", "stress-last");
+  if (run) {
+    const now = s.pct >= s.cut;
+    const span = run.days === 1 ? `1 trading day, reading ${Math.floor(run.peak[1])}`
+      : `${run.days} trading days ${now ? "since " + fmt.date(run.first) : `between ${fmt.date(run.first)} and ${fmt.date(run.last)}`}, peaking at ${Math.floor(run.peak[1])} on ${fmt.date(run.peak[0])}`;
+    last.append(el("div", "tile-label", now ? `At ${s.cut} or higher now. Before this stretch` : `Last time it was ${s.cut} or higher`));
+    const when = now ? run.prev : run.last;
+    const v = el("div", "stress-when");
+    v.append(el("strong", null, when ? fmt.date(when) : "none since " + fmt.date(s.hitsFrom)));
+    if (when) v.append(el("span", "meta", agoText(daysBetween(when, s.asOf), histRow)));
+    last.append(v, el("div", "meta", (now ? "This stretch: " : "That stretch: ") + span));
+  } else {
+    last.append(el("div", "tile-label", `Last time it was ${s.cut} or higher`),
+      el("div", "meta", s.hitsFrom ? "None since " + fmt.date(s.hitsFrom) : "Not available"));
+  }
+  left.append(last);
+
   const vix = (data.indicators || []).find((i) => i.id === "vix");
   const stats = el("div", "fwd-returns");
   [["Volatility, past month", fmt.num(s.vol, 1) + "%", `higher than ${s.volRank}% of past 5 years`],
@@ -807,7 +847,7 @@ function renderStress(data, histRow) {
 
   card.append(el("p", "tile-note",
     "Two inputs, equally weighted: how volatile the S&P has been over the past month compared with its past 5 years, and how far it is below its 200-day average. " +
-    "Correlation with being near a market bottom: 0.58 in 1979–2002, 0.62 in 2003–2025, and 0.47 in 1962–78, which was held back as a test. Bottoms are identified in hindsight." +
+    "Correlation with being near a market bottom: 0.58 in 1979–2002, 0.62 in 2003–2025, and 0.47 in 1962–78, which was held back as a test. Bottoms are identified in hindsight. The last-time line uses daily closes; the track record uses weekly ones." +
     (histRow ? " The scale and the track record use data through 2025, which nobody had at this date." : "")));
 }
 

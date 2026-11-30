@@ -642,7 +642,7 @@ def fetch_macro(cfg):
 SPX_START = "2001-06-01"   # what the charts and the backtest use
 
 
-def spx_long_history(start="1997-06-01"):
+def spx_long_history(start="1996-06-01"):
     """Daily S&P 500 closes from Yahoo (^GSPC) — FRED's SP500 is capped at 10 years."""
     import yfinance as yf
     h = yf.Ticker("^GSPC").history(start=start, interval="1d", auto_adjust=False)
@@ -1141,6 +1141,8 @@ STRESS_RECORD = [
 ]
 STRESS_WEEKS = 260       # volatility is ranked against its own past 5 years
 STRESS_MIN_WEEKS = 104
+STRESS_CUT = 95
+STRESS_HITS_FROM = "2002-01-01"   # every day from here has a full 5-year window
 
 
 class Stress:
@@ -1149,14 +1151,17 @@ class Stress:
     def __init__(self, series):
         self.idx = SIdx(series)
         self.rets = [None] + [math.log(b / a) for (_, a), (_, b) in zip(series, series[1:])]
+        self.vols = {}
 
     def vol(self, day):
         i = self.idx.pos(day)
         if i < 21 or self.idx.age(i, day) > DAILY_MAX_AGE:
             return None
-        w = self.rets[i - 20:i + 1]
-        m = sum(w) / 21
-        return math.sqrt(sum((x - m) ** 2 for x in w) / 20) * math.sqrt(252) * 100
+        if i not in self.vols:
+            w = self.rets[i - 20:i + 1]
+            m = sum(w) / 21
+            self.vols[i] = math.sqrt(sum((x - m) ** 2 for x in w) / 20) * math.sqrt(252) * 100
+        return self.vols[i]
 
     def at(self, day):
         i = self.idx.pos(day)
@@ -1194,7 +1199,13 @@ def compute_stress(series, history):
         r = st.at(row["d"])
         if r:
             row["st"] = [r["pct"], r["vol"], r["volRank"], r["gap"]]
-    return {**today, "asOf": series[-1][0], "cut": 95,
+    # every day at the marked level, so the card can say when it last happened
+    # (as of any date on the history lever, without looking ahead)
+    days = [d for d, _ in series if d >= STRESS_HITS_FROM]
+    readings = [(d, st.at(d)) for d in days]
+    first = next((d for d, r in readings if r), None)
+    hits = [[d, r["pct"]] for d, r in readings if r and r["pct"] >= STRESS_CUT]
+    return {**today, "asOf": series[-1][0], "cut": STRESS_CUT, "hits": hits, "hitsFrom": first,
             "record": [list(r) for r in STRESS_RECORD]}
 
 
