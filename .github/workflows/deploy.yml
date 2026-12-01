@@ -45,7 +45,7 @@ jobs:
       - name: Assemble site
         run: |
           mkdir -p site
-          cp index.html styles.css trade.css app.js trade_calc.js trade.js data.js data.json site/
+          cp index.html styles.css trade.css app.js trade_calc.js trade_show.js trade.js data.js data.json site/
           touch site/.nojekyll
 
       - uses: actions/configure-pages@v5

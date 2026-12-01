@@ -307,7 +307,7 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError("not a ticker")
         with LOOKUP_LOCK:
             p = subprocess.run([sys.executable, str(HERE / "trade_data.py"), ticker],
-                               capture_output=True, text=True, timeout=120, cwd=str(HERE))
+                               capture_output=True, text=True, timeout=240, cwd=str(HERE))
         if p.returncode != 0:
             self._json({"error": "No data found for " + ticker}, 404)
             return

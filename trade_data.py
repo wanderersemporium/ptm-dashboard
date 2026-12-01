@@ -24,6 +24,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import fetch_data as F
+import fund_data
 
 NY = ZoneInfo("America/New_York")
 CLOSES_KEPT = 330                       # 6 months of chart plus a 200-day average
@@ -167,7 +168,7 @@ def price_stats(bars, divs, spx):
 # ------------------------------------------------------------------- earnings
 
 def earnings_rows(html_text):
-    """Rows of Yahoo's per-symbol earnings page: (date, 'before'|'after'|'during'|None, reported, surprise %)."""
+    """Rows of Yahoo's per-symbol earnings page: (date, 'before'|'after'|'during'|None, reported EPS or None, surprise %)."""
     out = []
     for row in re.findall(r"<tr[^>]*>(.*?)</tr>", html_text, re.S):
         c = [unescape(re.sub(r"\s+", " ", re.sub("<[^>]+>", "", x))).strip()
@@ -182,11 +183,12 @@ def earnings_rows(html_text):
         if m.group(4):
             minutes = (int(m.group(4)) % 12 + (12 if m.group(6) == "PM" else 0)) * 60 + int(m.group(5) or 0)
             when = "before" if minutes < 570 else "after" if minutes >= 960 else "during"
-        try:
-            surprise = float(c[5].replace("+", "").replace(",", ""))
-        except ValueError:
-            surprise = None
-        out.append((d, when, c[4] not in ("-", ""), surprise))
+        def number(x):
+            try:
+                return float(x.replace("+", "").replace(",", ""))
+            except ValueError:
+                return None
+        out.append((d, when, number(c[4]), number(c[5])))
     return out
 
 
@@ -206,7 +208,7 @@ def reaction(bars, d, when):
 def fetch_earnings(t, ticker, bars, prev):
     old = (prev or {}).get("earnings")
     today = date.today().isoformat()
-    if old and age_hours(old.get("fetchedAt")) < EARNINGS_MAX_AGE_H and (not old.get("next") or old["next"] >= today):
+    if old and "quarters" in old and age_hours(old.get("fetchedAt")) < EARNINGS_MAX_AGE_H and (not old.get("next") or old["next"] >= today):
         return old
     try:
         from yfinance.data import YfData
@@ -217,11 +219,12 @@ def fetch_earnings(t, ticker, bars, prev):
     except Exception:
         return old
     out = {"fetchedAt": now_utc().isoformat(timespec="seconds"), "next": None, "nextWhen": None, "past": []}
-    for d, when, reported, surprise in sorted(rows):
-        if d >= today and not reported:
+    out["quarters"] = [[d, eps] for d, _, eps, _ in sorted(rows, key=lambda r: r[0]) if eps is not None][-24:]
+    for d, when, eps, surprise in sorted(rows, key=lambda r: r[0]):
+        if d >= today and eps is None:
             if out["next"] is None:
                 out["next"], out["nextWhen"] = d, when
-        elif reported:
+        elif eps is not None:
             mv = reaction(bars, d, when)
             if mv is not None:
                 out["past"].append({"d": d, "when": when, "surprise": surprise, "move": round(mv, 2)})
@@ -453,10 +456,12 @@ def ticker_data(ticker, spx, rate, prev=None):
     except Exception:
         out["vol"] = (prev or {}).get("vol")
     try:
-        x = (t.calendar or {}).get("Ex-Dividend Date")
-        out["exDiv"] = x.isoformat() if x and x >= date.today() else None
-    except Exception:
-        out["exDiv"] = None
+        out["fund"] = fund_data.fetch_fund(t, bars, divs, (out["earnings"] or {}).get("quarters") or [], (prev or {}).get("fund"))
+    except Exception as e:
+        F.log(f"fundamentals {ticker}: {type(e).__name__}: {e}")
+        out["fund"] = (prev or {}).get("fund")
+    x = (out["fund"] or {}).get("exDiv")
+    out["exDiv"] = x if x and x >= date.today().isoformat() else None
     keep = bars[-CLOSES_KEPT:]
     out["days"] = [b[0] for b in keep]
     out["closes"] = [round(b[4], 2) for b in keep]
@@ -497,14 +502,17 @@ def fetch_trade(tickers, rate, prev):
             m = dict(zip(prev["days"], v["closes"]))
             v["closes"] = [m.get(d) for d in axis]
     s = price_stats(spx_bars, [], spx)
+    peers, peers_failed = fund_data.fetch_peers([v.get("fund") for v in out.values()], prev.get("peers"))
     return {
         "fetchedAt": now_utc().isoformat(timespec="seconds"),
         "rate": round(rate, 5),
         "days": axis,
         "spx": {**{k: r2(v) for k, v in s.items()}, "closes": [round(spx[d], 2) for d in axis]},
         "tickers": out,
+        "peers": peers,
         "calendar": macro_calendar(prev.get("calendar")),
         "failed": failed,
+        "peersFailed": peers_failed,
     }
 
 
@@ -531,11 +539,12 @@ def one_ticker(ticker):
     except Exception:
         prev = {}
     tr = prev.get("trade") or {}
-    block = fetch_trade([ticker], tr.get("rate") or short_rate(prev.get("yieldCurveSnapshot")), {"tickers": {}, "calendar": []})
+    block = fetch_trade([ticker], tr.get("rate") or short_rate(prev.get("yieldCurveSnapshot")),
+                        {"tickers": {}, "calendar": [], "peers": tr.get("peers")})
     if ticker not in block["tickers"]:
         raise ValueError("Yahoo has no usable price history for " + ticker)
     stocks, _ = F.fetch_stocks({**cfg, "watchlist": [ticker]})
-    return F.clean({"ticker": ticker, "days": block["days"], "trade": block["tickers"][ticker],
+    return F.clean({"ticker": ticker, "days": block["days"], "trade": block["tickers"][ticker], "peers": block["peers"],
                     "stock": stocks[0] if stocks else None})
 
 

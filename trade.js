@@ -60,7 +60,7 @@ const TW = (() => {
       const o = {
         id: t.id, u: stamp(t.u), created: isDate(txt(t.created).slice(0, 10)) ? t.created : "2000-01-01T00:00:00Z", ticker: t.ticker, name: txt(t.name), sector: txt(t.sector),
         dir: t.dir === "long" || t.dir === "short" ? t.dir : null, mode: t.mode === "real" || t.mode === "paper" ? t.mode : null,
-        fund: bag(t.fund, { thesis: txt, edge: txt, wrong: txt, risks: txt, sources: txt, macroOk: flag, microOk: flag, conviction: (x) => ([1, 2, 3, 4, 5].includes(x) ? x : undefined) }),
+        fund: bag(t.fund, { thesis: txt, edge: txt, wrong: txt, risks: txt, sources: txt, macroOk: flag, microOk: flag, conviction: (x) => ([1, 2, 3, 4, 5].includes(x) ? x : undefined), cause: (x) => (["business", "oneoff", "invest", "unsure"].includes(x) ? x : undefined) }),
         time: bag(t.time, { ...plan, note: txt }),
         struct: { catalysts: arr(obj(t.struct).catalysts).map(obj).filter((c) => isDate(c.d) && txt(c.name)).map((c) => ({ d: c.d, name: c.name, src: txt(c.src) })),
           ...bag(t.struct, { noCat: txt, kind: (x) => (typeof x === "string" && Object.hasOwn(TC.STRUCTURES, x) ? x : undefined), x: day, k1: amount, k2: amount }) },
@@ -77,7 +77,7 @@ const TW = (() => {
       const broke = arr(t.broke).filter((x) => txt(x));
       if (broke.length) o.broke = broke;
       if (t.regime) o.regime = bag(t.regime, { tide: (x) => (num(x) ? x : undefined), stress: (x) => (num(x) ? x : undefined) });
-      if (obj(t.fund).snap) { const n = obj(t.fund.snap); o.fund.snap = { ...bag(n, { date: day, bias: txt, tide: (x) => (num(x) ? x : undefined), stress: (x) => (num(x) ? x : undefined) }), macro: bag(n.macro, { for: (x) => (num(x) ? x : undefined), against: (x) => (num(x) ? x : undefined), neutral: (x) => (num(x) ? x : undefined) }), micro: bag(n.micro, { for: (x) => (num(x) ? x : undefined), against: (x) => (num(x) ? x : undefined), neutral: (x) => (num(x) ? x : undefined) }) }; }
+      if (obj(t.fund).snap) { const n = obj(t.fund.snap); o.fund.snap = { ...bag(n, { date: day, bias: txt, profile: txt, tide: (x) => (num(x) ? x : undefined), stress: (x) => (num(x) ? x : undefined) }), macro: bag(n.macro, { for: (x) => (num(x) ? x : undefined), against: (x) => (num(x) ? x : undefined), neutral: (x) => (num(x) ? x : undefined) }), micro: bag(n.micro, { for: (x) => (num(x) ? x : undefined), against: (x) => (num(x) ? x : undefined), neutral: (x) => (num(x) ? x : undefined) }) }; }
       if (step === "live" || step === "closed") {
         const left = TC.openQty(o);
         if (!legs.length || !fills.some((f) => f.t === "open") || !o.dir || !o.mode || left < -1e-9) step = "fund";   // not a usable position record
@@ -186,14 +186,17 @@ const TW = (() => {
 
   /* ================================ market data ================================ */
 
-  let LOOK = readLocal(LOOKKEY) || {};
+  let LOOK = readLocal(LOOKKEY);
+  if (!LOOK || typeof LOOK !== "object" || Array.isArray(LOOK)) LOOK = {};
+  const cleaned = new WeakMap();      // raw block -> checked block, so the checking runs once per download
+  const once = (raw, fn) => { if (!raw || typeof raw !== "object") return null; if (!cleaned.has(raw)) cleaned.set(raw, fn(raw)); return cleaned.get(raw); };
   function market(ticker) {
-    const tr = CURRENT && CURRENT.trade;
-    let m = tr && tr.tickers ? tr.tickers[ticker] : null, days = tr ? tr.days : null;
-    const l = LOOK[ticker];
-    if (l && l.trade && (!m || (l.trade.asOf || "") > (m.asOf || ""))) { m = l.trade; days = l.days; }
-    if (!m || !num(m.price)) return null;
-    return { m, days, rate: tr && num(tr.rate) ? tr.rate : 0.04, vol: m.vol, today: today(), spot: m.price };
+    const tr = CURRENT && CURRENT.trade, own = Object.hasOwn(LOOK, ticker) ? LOOK[ticker] : null, at = (x) => (x && TC.isIso(x.asOf) ? x.asOf : "");
+    let raw = tr && tr.tickers && Object.hasOwn(tr.tickers, ticker) ? tr.tickers[ticker] : null, days = tr ? tr.days : null;
+    if (own && own.trade && (!raw || at(own.trade) > at(raw))) { raw = own.trade; days = own.days; }
+    const m = once(raw, TC.cleanMarket);
+    if (!m) return null;
+    return { m, days: (Array.isArray(days) ? days : []).filter(TC.isIso), rate: tr && num(tr.rate) ? tr.rate : 0.04, vol: m.vol, today: today(), spot: m.price };
   }
   function stockRow(ticker) {
     const d = CURRENT || {};
@@ -246,6 +249,11 @@ const TW = (() => {
     }
     return { ticker: t.ticker, sector: t.sector || "Unknown", usd: usdExp, beta: k ? k.m.beta : null };
   }
+  function peersOf(ticker, k) {
+    const key = k && k.m.fund && k.m.fund.industry, tr = CURRENT && CURRENT.trade, own = Object.hasOwn(LOOK, ticker) ? LOOK[ticker] : null;
+    const from = (p) => (p && typeof p === "object" && Object.hasOwn(p, key) ? once(p[key], TC.cleanPeers) : null);
+    return key ? from(tr && tr.peers) || from(own && own.peers) : null;
+  }
   const live = (mode) => J.doc.trades.filter((t) => t.step === "live" && (!mode || mode === "all" || t.mode === mode));
   const ideas = () => J.doc.trades.filter((t) => stepNo(t.step) >= 0);
   function portfolio(mode, extra) {
@@ -256,33 +264,6 @@ const TW = (() => {
   /* ================================ evidence ================================ */
 
   const ev = (name, value, lean, note) => ({ name, value, lean, note });
-  function macroEvidence() {
-    const d = CURRENT, out = [];
-    if (!d) return out;
-    const t = d.tide || {}, co = d.coincident || {}, st = d.stress;
-    if (num(t.score)) out.push(ev("Tide Score", `${signed(t.score, 1, "")} · ${t.bias}`, t.score >= 15 ? 1 : t.score <= -15 ? -1 : 0, "Leading indicators. Context for bias: in the backtest no score level predicted returns reliably."));
-    if (co.verdict) out.push(ev("Confirmation", co.verdict, { confirming: 1, contracting: -1, exhausting: -1 }[co.verdict] || 0, co.confirmation));
-    if (d.spx) out.push(ev("S&P 500 trend", d.spx.signalLabel, d.spx.signal || 0, d.spx.note));
-    if (t.divergence && t.divergence.message) out.push(ev("Market vs fundamentals", t.divergence.type.replace(/_/g, " "), 0, t.divergence.message));
-    if (st && num(st.pct)) out.push(ev("Market stress", `${Math.floor(st.pct)} of 100`, 0, "Context only. 95 or higher has marked unusual fear."));
-    return out;
-  }
-  function microEvidence(s) {
-    if (!s) return [];
-    const f = s.fwd || {}, out = [], sg = (v, band = 0) => (!num(v) ? 0 : v > band ? 1 : v < -band ? -1 : 0);
-    if (num(f.egF1Pct)) out.push(ev("Earnings growth, this fiscal year", signed(f.egF1Pct), sg(f.egF1Pct), "Analyst consensus against the last twelve months."));
-    if (num(f.egF2Pct)) out.push(ev("Earnings growth, next fiscal year", signed(f.egF2Pct), sg(f.egF2Pct), "Analyst consensus."));
-    if (num(f.pegF1) && num(s.pegBaseline)) out.push(ev("PEG, this fiscal year", `${f.pegF1.toFixed(2)} against ${s.pegBaseline}`, f.pegF1 <= 0 ? 0 : f.pegF1 < s.pegBaseline ? 1 : -1, f.pegF1 <= 0 ? "Not meaningful when growth is negative." : "Against your sector baseline."));
-    if (num(s.impliedUpsidePct)) out.push(ev("PEG target price", `${fmt.money(s.impliedTarget)} (${signed(s.impliedUpsidePct, 0)})`, sg(s.impliedUpsidePct, 5), (s.pegNotes || []).join(" ") || "PEG baseline × growth × forward EPS."));
-    if (num(s.analystTarget) && num(s.price)) { const g = (s.analystTarget / s.price - 1) * 100; out.push(ev("Average analyst target", `${fmt.money(s.analystTarget)} (${signed(g, 0)})`, sg(g, 5), `${s.analystCount || "?"} analysts.`)); }
-    if (num(s.revenueGrowthPct)) out.push(ev("Revenue growth", signed(s.revenueGrowthPct), sg(s.revenueGrowthPct, 2), "Latest quarter against a year earlier."));
-    if (num(s.fwdPeVsSectorPct)) out.push(ev("Forward P/E against sector", signed(s.fwdPeVsSectorPct, 0), 0, "A premium means the market is paying for growth. Judge it against the growth rows."));
-    if (num(s.operatingMarginPct)) out.push(ev("Operating margin", pct(s.operatingMarginPct), 0, ""));
-    const fl = s.balanceSheetFlags || [];
-    out.push(ev("Balance sheet", fl.length ? plural(fl.length, "flag") : "no flags", fl.length ? -1 : 0, fl.join(" · ")));
-    if (s.valueTrapRisk) out.push(ev("Value trap", "possible", -1, "Cheap against its sector with balance-sheet flags."));
-    return out;
-  }
   function timingEvidence(m) {
     const out = [], p = m.price;
     if (num(m.sma50) && num(m.sma200)) out.push(ev("Price against its averages", `50-day ${signed((p / m.sma50 - 1) * 100)}, 200-day ${signed((p / m.sma200 - 1) * 100)}`, p > m.sma50 && p > m.sma200 ? 1 : p < m.sma50 && p < m.sma200 ? -1 : 0, "Above both is an uptrend, below both is a downtrend."));
@@ -292,13 +273,6 @@ const TW = (() => {
     if (num(m.atrPct)) out.push(ev("Normal daily range (ATR)", `${fmt.money(m.atr)} (${pct(m.atrPct)})`, 0, "A stop closer than one ATR can be hit by ordinary noise."));
     return out;
   }
-  function tally(list, dir) {
-    const s = dir === "short" ? -1 : 1;
-    const c = { for: 0, against: 0, neutral: 0 };
-    for (const e of list) c[e.lean === 0 ? "neutral" : e.lean === s ? "for" : "against"]++;
-    return c;
-  }
-
   /* ================================ step gates ================================ */
 
   function catalystsOk(t) { return t.struct.catalysts.length > 0 || trim(t.struct.noCat).length > 0; }
@@ -311,6 +285,7 @@ const TW = (() => {
       if (!trim(t.fund.thesis)) out.push("Write the thesis.");
       if (!trim(t.fund.edge)) out.push("Say what the market is missing.");
       if (!trim(t.fund.wrong)) out.push("Say what would prove you wrong.");
+      if (t.dir === "short" && !t.fund.cause) out.push("Say what is behind the earnings drop.");
       if (!num(t.fund.conviction)) out.push("Rate your conviction.");
     } else if (step === "time") out.push(...TC.planProblems(t.dir, t.time, today()));
     else if (step === "struct") {
@@ -672,6 +647,9 @@ const TW = (() => {
     });
   }
 
+  const SHOW = TWShow({ frame, pathOf, txt, spread, legendRow, usd, sgnUsd, signed, pct });
+  const microContext = (t, k) => SHOW.context(t.ticker, t.dir, k, stockRow(t.ticker), peersOf(t.ticker, k), t.time.by);
+
   /* ================================ routing and frame ================================ */
 
   const R = { view: "opp", id: null, step: null };
@@ -699,10 +677,11 @@ const TW = (() => {
     $("#main").hidden = on || !CURRENT;
     host().hidden = !on || !CURRENT;
     for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", String((b.dataset.view === "trade") === on));
-    if (on) render(); else tooltip.node && tooltip.hide();
+    if (on) render(); else { SHOW.close(); if (tooltip.node) tooltip.hide(); }
   }
 
   function render() {
+    SHOW.close();
     if (!CURRENT || host().hidden) return;
     tooltip.hide();
     const h = host();
@@ -917,14 +896,14 @@ const TW = (() => {
     const tk = trim(raw).toUpperCase();
     if (!isTicker(tk)) { note("warning", "Type a ticker symbol first."); return; }
     if (!market(tk) && onMac && J.where === "mac") {
-      note("", `Looking up ${tk}… this takes about 15 seconds.`);
+      note("", `Looking up ${tk} and its group… this can take up to a minute.`);
       try {
         const r = await fetch("/lookup", { method: "POST", headers: { "Content-Type": "application/json", "X-PTM": "1" }, body: JSON.stringify({ ticker: tk }) });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
         LOOK[tk] = j;
         const keys = Object.keys(LOOK);
-        for (const k of keys.slice(0, Math.max(0, keys.length - 25))) delete LOOK[k];
+        for (const k of keys.slice(0, Math.max(0, keys.length - 12))) delete LOOK[k];
         writeLocal(LOOKKEY, LOOK);
       } catch (e) { note("serious", String(e.message || e)); return; }
       render();
@@ -1044,33 +1023,53 @@ const TW = (() => {
     return { node: c, draw };
   }
 
-  function stepFund(h, t) {
-    const s = stockRow(t.ticker), mac = macroEvidence(), mic = microEvidence(s), f = t.fund;
-    const g = gateBox(t, "fund", () => { f.snap = { date: today(), tide: CURRENT.tide && CURRENT.tide.score, bias: CURRENT.tide && CURRENT.tide.bias, stress: CURRENT.stress && CURRENT.stress.pct, macro: tally(mac, t.dir), micro: tally(mic, t.dir) }; });
+  function stepFund(h, t, k) {
+    const f = t.fund, c = microContext(t, k), mac = SHOW.macroRows(CURRENT), mic = SHOW.microRows(c);
+    const g = gateBox(t, "fund", () => {
+      f.snap = { date: today(), tide: CURRENT.tide && CURRENT.tide.score, bias: CURRENT.tide && CURRENT.tide.bias, stress: CURRENT.stress && CURRENT.stress.pct, macro: SHOW.tally(mac, t.dir), micro: SHOW.tally(mic, t.dir) };
+      if (c && c.ready) f.snap.profile = TC.PROFILES[t.dir][c.profile][0];
+    });
     const set = (key) => (v) => { f[key] = v; touch(t); g.draw(); };
     h.append(el("h3", "tw-h", "Quantitative process"));
     const row = el("div", "panel-row tw-two");
     for (const [title, sub, list, key, text] of [["Macroeconomic", "TOP DOWN", mac, "macroOk", "I have read the top-down evidence"], ["Microeconomic", "BOTTOM UP", mic, "microOk", "I have read the bottom-up evidence"]]) {
-      const c = card(title, sub);
+      const cd = card(title, sub);
       if (list.length) {
-        if (t.dir) { const n = tally(list, t.dir); c.append(el("p", "tw-tally", `${n.for} for a ${t.dir}, ${n.against} against, ${n.neutral} context`)); } else c.append(el("p", "meta", "Choose long or short above to mark each reading for or against."));
-        c.append(evidenceTable(list, t.dir));
-      } else c.append(el("p", "meta", "No fundamentals for this ticker here. Do this part from your own sources and note them below."));
-      c.append(check(text, f[key], set(key)));
-      row.append(c);
+        const n = SHOW.tally(list, t.dir), bar = el("div", "sw-tally");
+        if (t.dir) for (const [cls, v, label] of [["for", n.for, `for a ${t.dir}`], ["against", n.against, "against"], ["context", n.neutral, "context"]]) if (v) { const p = el("span", cls, `${v} ${label}`); p.style.flex = v; bar.append(p); }
+        if (t.dir) cd.append(bar); else cd.append(el("p", "meta", "Choose long or short above to mark each reading."));
+        if (key === "microOk" && c && c.ready) {
+          const box = el("div", "sw-setup"), p = TC.PROFILES[t.dir || "long"][c.profile];
+          box.append(el("div", "ttl", t.dir ? `${t.ticker} as a ${t.dir}: ${p[0].toLowerCase()}` : `${t.ticker} against its group`));
+          SHOW.pairBars(box, c.o, c.s, c);
+          if (t.dir) box.append(el("div", "chip " + { fits: "for", risky: "context", no: "against" }[p[1]], { fits: `✓ growth profile fits a ${t.dir}`, risky: "! high-risk profile", no: `✗ growth profile does not fit a ${t.dir}` }[p[1]]));
+          cd.append(box);
+        }
+        if (key === "microOk" && c && !c.ready) cd.append(banner("warning", c.o ? "The numbers for this company’s group did not load, so the comparison against it is missing." : "Analyst earnings estimates are not available for this company, so growth cannot be compared."));
+        cd.append(el("p", "meta sw-hint", "Click any line to see how it was worked out."));
+        SHOW.list(cd, list, t.dir);
+      } else cd.append(el("p", "meta", k && k.m.fund && k.m.fund.equity === false ? "This is a fund, so company evidence does not apply." : "No company data for this ticker here. Do this part from your own sources and note them below."));
+      cd.append(check(text, f[key], set(key)));
+      row.append(cd);
     }
     h.append(row, el("h3", "tw-h", "Qualitative process"));
     const q = card("Your judgment");
     q.append(field("Thesis: what is mispriced, and why?", input("area", f.thesis, set("thesis"), { rows: 3 })),
       field("What does the market believe, and what is it missing?", input("area", f.edge, set("edge"), { rows: 2 })),
-      field("What would prove you wrong?", input("area", f.wrong, set("wrong"), { rows: 2 }), "It locks when you record the entry, so it cannot be moved afterwards."),
-      field("Management, competition, industry, key risks (optional)", input("area", f.risks, set("risks"), { rows: 2 })),
+      field("What would prove you wrong?", input("area", f.wrong, set("wrong"), { rows: 2 }), "It locks when you record the entry, so it cannot be moved afterwards."));
+    if (t.dir === "short") {
+      const cw = el("div", "tw-field");
+      cw.append(el("span", "tw-flabel", "What is behind the earnings drop?"), choice(CAUSES, f.cause, set("cause"), "What is behind the earnings drop"));
+      q.append(cw);
+    }
+    q.append(field("Management, competition, industry, key risks (optional)", input("area", f.risks, set("risks"), { rows: 2 })),
       field("Sources and notes (optional)", input("area", f.sources, set("sources"), { rows: 2 })));
     const cv = el("div", "tw-field");
     cv.append(el("span", "tw-flabel", "Conviction (1 low, 5 high)"), choice([1, 2, 3, 4, 5].map((n) => [n, String(n)]), f.conviction, set("conviction"), "Conviction"));
     q.append(cv);
     h.append(q, g.node);
   }
+  const CAUSES = [["business", "The business is weakening"], ["oneoff", "A one-off or accounting"], ["invest", "Planned investment for growth"], ["unsure", "Not sure yet"]];
 
   function stepTime(h, t, k) {
     const p = t.time, g = gateBox(t, "time"), row = el("div", "panel-row tw-two");
@@ -1503,7 +1502,7 @@ const TW = (() => {
 
     const why = card("The case, as written before entry");
     const f = t.fund, pl = t.plan0 || t.time;
-    for (const [a, b] of [["Thesis", f.thesis], ["What the market is missing", f.edge], ["What would prove it wrong", f.wrong], ["Risks", f.risks], ["Catalysts", t.struct.catalysts.map((x) => `${x.name} ${x.d}`).join(", ") || t.struct.noCat], ["Timing notes", t.time.note], ["Rule override", t.size.override], ["Moved on early", t.skips.map((x) => `${STEPS[stepNo(x.step)] ? STEPS[stepNo(x.step)].name : x.step}: ${x.why}`).join("; ")]]) if (trim(b)) { const d = el("div", "tw-case"); d.append(el("div", "tile-label", a), el("div", null, b)); why.append(d); }
+    for (const [a, b] of [["Thesis", f.thesis], ["What the market is missing", f.edge], ["What would prove it wrong", f.wrong], ["Behind the earnings drop", (CAUSES.find((x) => x[0] === f.cause) || [])[1]], ["Growth profile at entry", f.snap && f.snap.profile], ["Risks", f.risks], ["Catalysts", t.struct.catalysts.map((x) => `${x.name} ${x.d}`).join(", ") || t.struct.noCat], ["Timing notes", t.time.note], ["Rule override", t.size.override], ["Moved on early", t.skips.map((x) => `${STEPS[stepNo(x.step)] ? STEPS[stepNo(x.step)].name : x.step}: ${x.why}`).join("; ")]]) if (trim(b)) { const d = el("div", "tw-case"); d.append(el("div", "tile-label", a), el("div", null, b)); why.append(d); }
     why.append(el("p", "meta", `Plan: entry ${fmt.money(pl.entry)}, stop ${fmt.money(pl.stop)}, target ${num(pl.target) ? fmt.money(pl.target) : "none"}${pl.by ? ", by " + pl.by : ""}${num(f.conviction) ? `, conviction ${f.conviction} of 5` : ""}.`));
     if (k && stock && open) { const ch = el("div"); why.append(ch); priceChart(ch, k, { entry: TC.avgPx(t, "open")[0], stop: t.stopNow, target: t.targetNow }, t.ticker); }
     h.append(why);
@@ -1606,7 +1605,7 @@ const TW = (() => {
         h.append(row);
       }
       const c = card("What is working"), groups = [["Direction", (x) => x.t.dir], ["Structure", (x) => structName(x.t)], ["Sector", (x) => x.t.sector || "Unknown"], ["Exit", (x) => (REASONS.find((r) => r[0] === x.t.exit.reason) || [0, "Not recorded"])[1]],
-        ["Process", (x) => (x.t.imported ? "Added without the steps" : x.t.skips.length ? "Moved on early" : (x.t.broke || []).length ? "Overrode a rule" : "All steps done")], ["Conviction", (x) => (num(x.t.fund.conviction) ? x.t.fund.conviction + " of 5" : "Not rated")],
+        ["Process", (x) => (x.t.imported ? "Added without the steps" : x.t.skips.length ? "Moved on early" : (x.t.broke || []).length ? "Overrode a rule" : "All steps done")], ["Growth profile", (x) => (x.t.fund.snap && x.t.fund.snap.profile) || "Not recorded"], ["Conviction", (x) => (num(x.t.fund.conviction) ? x.t.fund.conviction + " of 5" : "Not rated")],
         ["Tide Score at entry", (x) => { const v = x.t.regime && x.t.regime.tide; return !num(v) ? "Not recorded" : v >= 15 ? "Positive" : v <= -15 ? "Negative" : "Neutral"; }], ["Money", (x) => x.t.mode]];
       const rows = [];
       for (const [name, fn] of groups) {

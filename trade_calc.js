@@ -394,6 +394,194 @@ const TC = (() => {
     };
   }
 
+  /* ------------------------------ market data, checked at the door ------------------------------ */
+
+  // Data arrives from a download or from this browser's saved lookups, which an older version
+  // of the page may have written. Everything downstream may then assume well-formed values.
+  const isIso = (x) => typeof x === "string" && /^\d{4}-\d\d-\d\d$/.test(x) && !isNaN(Date.parse(x));
+  const arr = (x) => (Array.isArray(x) ? x : []);
+  const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
+  const nn = (x) => (num(x) ? x : null);
+  const pos = (x) => (num(x) && x > 0 ? x : null);
+  const str = (x) => (typeof x === "string" ? x : null);
+  const pairs = (x, ok = num) => arr(x).filter((q) => Array.isArray(q) && isIso(q[0]) && ok(q[1])).map((q) => [q[0], q[1]]);
+  const STATS = ["prevClose", "rv20", "rv60", "rvRank", "atr", "atrPct", "sma20", "sma50", "sma200", "rsi", "hi20", "lo20", "hi55", "lo55", "hi252", "lo252", "ret1m", "ret3m", "ret6m", "ret12m", "rel3m", "rel6m", "beta", "corr", "dollarVol", "divYield"];
+
+  function cleanFund(f) {
+    if (!f || typeof f !== "object" || Array.isArray(f)) return null;
+    if (f.equity === false) return { equity: false };
+    const out = { equity: true, fetchedAt: str(f.fetchedAt), name: str(f.name), cur: str(f.cur), sector: str(f.sector), industry: str(f.industry), mcap: pos(f.mcap), exDiv: isIso(f.exDiv) ? f.exDiv : null };
+    const e = obj(f.eps), est = (x) => ({ avg: nn(obj(x).avg), low: nn(obj(x).low), high: nn(obj(x).high), n: nn(obj(x).n) || 0 });
+    out.eps = null;
+    if (num(e.eps0) && num(obj(e.fy1).avg)) {
+      const trend = {}, revisions = {};
+      for (const k of ["fy1", "fy2"]) {
+        const t = obj(e.trend)[k], r = obj(e.revisions)[k];
+        if (Array.isArray(t) && t.length === 5 && t.every(num)) trend[k] = t;
+        if (Array.isArray(r) && r.length === 2 && r.every((x) => num(x) && x >= 0)) revisions[k] = r;
+      }
+      out.eps = { eps0: e.eps0, fye: isIso(e.fye) ? e.fye : null, src: str(e.src), cur: str(e.cur), ltg: nn(e.ltg), fy1: est(e.fy1), fy2: est(e.fy2), trend, revisions,
+        hist: arr(e.hist).map(obj).filter((h) => num(h.v)).map((h) => ({ end: isIso(h.end) ? h.end : null, v: h.v })),
+        soFar: num(obj(e.soFar).v) ? { n: nn(e.soFar.n) || 0, v: e.soFar.v } : null, quarters: pairs(e.quarters) };
+    }
+    const stmt = (rows) => arr(rows).filter((r) => Array.isArray(r) && isIso(r[0]) && pos(r[1])).map((r) => [r[0], r[1], nn(r[2])]);
+    out.annual = stmt(f.annual);
+    out.quarterly = stmt(f.quarterly);
+    out.revEst = {};
+    for (const k of ["fy1", "fy2"]) { const x = obj(obj(f.revEst)[k]); if (pos(x.avg)) out.revEst[k] = { avg: x.avg, low: nn(x.low), high: nn(x.high) }; }
+    const s = obj(f.short), d = obj(f.div), t = obj(f.target), w = obj(f.weekly);
+    out.short = pos(s.shares) && pos(s.adv30) ? { shares: s.shares, prior: pos(s.prior), asOf: isIso(s.asOf) ? s.asOf : null, pctFloat: pos(s.pctFloat), adv30: s.adv30, days: s.shares / s.adv30 } : null;
+    out.div = { rate: pos(d.rate), payout: nn(d.payout), recent: pairs(d.recent, pos) };
+    out.target = pos(t.mean) ? { low: pos(t.low), mean: t.mean, median: pos(t.median), high: pos(t.high), n: nn(t.n) || 0 } : null;
+    out.weekly = isIso(w.start) && Array.isArray(w.v) && w.v.length > 60 && Array.from(w.v).every(pos) ? { start: w.start, v: w.v } : null;
+    return out;
+  }
+
+  /** One ticker's market block with every field present and well-formed, or null without a price. */
+  function cleanMarket(m) {
+    m = obj(m);
+    if (!pos(m.price)) return null;
+    const out = { price: m.price, asOf: isIso(m.asOf) ? m.asOf : "", exDiv: isIso(m.exDiv) ? m.exDiv : null, closes: Array.from(arr(m.closes), pos) };
+    for (const k of STATS) out[k] = nn(m[k]);
+    const e = m.earnings, v = obj(m.vol);
+    out.earnings = e && typeof e === "object" && !Array.isArray(e) ? { fetchedAt: str(e.fetchedAt), next: isIso(e.next) ? e.next : null, nextWhen: ["before", "after", "during"].includes(e.nextWhen) ? e.nextWhen : null,
+      past: arr(e.past).map(obj).filter((p) => isIso(p.d) && num(p.move)).map((p) => ({ d: p.d, when: str(p.when), surprise: nn(p.surprise), move: p.move })) } : null;
+    const exps = arr(v.exps).map(obj).filter((x) => isIso(x.d) && pos(x.fr) && Array.isArray(x.m) && Array.isArray(x.v) && x.m.length >= 2 && x.m.length === x.v.length && x.m.every(pos) && x.v.every(pos))
+      .map((x) => ({ d: x.d, fr: x.fr, m: x.m, v: x.v, k: arr(x.k).filter(pos) }));
+    out.vol = pos(v.spot) && exps.length ? { fetchedAt: str(v.fetchedAt), spot: v.spot, exps } : null;
+    out.fund = cleanFund(m.fund);
+    return out;
+  }
+
+  function cleanPeers(g) {
+    g = obj(g);
+    const rows = arr(g.rows).filter((r) => Array.isArray(r) && typeof r[0] === "string" && r[0])
+      .map((r) => [r[0], str(r[1]) || r[0], nn(r[2]), pos(r[3]), str(r[4]) || "USD", nn(r[5]), nn(r[6]), nn(r[7])]);
+    return rows.length ? { kind: g.kind === "sector" ? "sector" : "industry", label: str(g.label) || "its group", minCap: pos(g.minCap) || 3e9, fetchedAt: str(g.fetchedAt), rows } : null;
+  }
+
+  /* ------------------------------ long and short setups ------------------------------ */
+
+  const FLAT = 2;            // percentage points treated as "the same"
+  const FLAT_PE = 0.03;      // a P/E within 3% of the group's is in line with it
+  const CAP_GROWTH = 100;    // one company's growth counts for at most this much in an average
+  const CAP_PE = 100;
+  const LONG_CAP = [3e9, 10e9], SHORT_CAP = 20e9;
+  const DAYS_TO_COVER = [15, 20, 30];
+
+  const growth = (now, before) => (num(now) && num(before) && before !== 0 ? ((now - before) / Math.abs(before)) * 100 : null);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const rel = (a, b) => (!num(a) || !num(b) ? null : a > b + FLAT ? 1 : a < b - FLAT ? -1 : 0);
+
+  function ratios(price, e0, e1, e2, usd = true) {
+    const g1 = growth(e1, e0), g2 = growth(e2, e1);
+    const pe = (e) => (usd && num(price) && num(e) && e > 0 ? price / e : null);
+    const pe1 = pe(e1), pe2 = pe(e2);
+    const peg = (p, g) => (num(p) && num(g) && g !== 0 ? p / g : null);
+    return { price, e0, e1, e2, g1, g2, pe1, pe2, peg1: peg(pe1, g1), peg2: peg(pe2, g2) };
+  }
+
+  /** One stock's own numbers, from its fundamentals block. A loss turning into a profit (or the
+   *  reverse) makes percentage growth meaningless, so it is held to 100% either way. */
+  function ownNumbers(eps, price, usd = true) {
+    if (!eps || !num(eps.eps0) || !eps.fy1 || !num(eps.fy1.avg)) return null;
+    const o = ratios(price, eps.eps0, eps.fy1.avg, eps.fy2 ? eps.fy2.avg : null, usd);
+    o.flip1 = o.e0 * o.e1 < 0;
+    o.flip2 = num(o.e2) && o.e1 * o.e2 < 0;
+    if (o.flip1) { o.g1 = clamp(o.g1, -CAP_GROWTH, CAP_GROWTH); o.peg1 = null; }
+    if (o.flip2) { o.g2 = clamp(o.g2, -CAP_GROWTH, CAP_GROWTH); o.peg2 = null; }
+    o.small = Math.abs(o.e0) < 0.25 || Math.abs(o.e1) < 0.25 || Math.abs(o.g1) > 150 || Math.abs(o.g2 || 0) > 150;   // tiny bases make huge percentages
+    return o;
+  }
+
+  /** Averages across a peer group: plain means, as taught, with single outliers limited. */
+  function peerStats(group) {
+    if (!group || !Array.isArray(group.rows)) return null;
+    const rows = group.rows.map(([sym, name, cap, price, cur, e0, e1, e2]) => ({ sym, name, cap, ...ratios(price, e0, e1, e2, cur === "USD") }));
+    const stat = (key, lo, hi) => {
+      const v = rows.map((r) => r[key]).filter(num);
+      if (v.length < 3) return { mean: null, median: null, n: v.length, capped: 0 };
+      const s = v.slice().sort((a, b) => a - b), h = s.length >> 1;
+      return { mean: v.reduce((a, x) => a + clamp(x, lo, hi), 0) / v.length, median: s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2, n: v.length, capped: v.filter((x) => x < lo || x > hi).length };
+    };
+    const pegs = (key) => { for (const r of rows) if (num(r[key]) && r[key] <= 0) r[key] = null; return stat(key, 0, 10); };
+    return { rows, kind: group.kind, label: group.label, minCap: group.minCap, fetchedAt: group.fetchedAt,
+      g1: stat("g1", -CAP_GROWTH, CAP_GROWTH), g2: stat("g2", -CAP_GROWTH, CAP_GROWTH),
+      pe1: stat("pe1", 0, CAP_PE), pe2: stat("pe2", 0, CAP_PE), peg1: pegs("peg1"), peg2: pegs("peg2") };
+  }
+
+  const PROFILES = {
+    long: {
+      1: ["Speeding up, ahead of its group", "fits"], 2: ["Steady, ahead of its group", "fits"], 3: ["Slowing, still ahead of its group", "fits"],
+      4: ["No faster than its group", "no"], 5: ["Catching up to its group", "no"], 6: ["Growing, but behind its group", "no"], 7: ["Shrinking, then still behind", "no"],
+      8: ["Turnaround", "risky"], 9: ["Turnaround from a loss", "risky"], 10: ["Losing money", "no"], 11: ["Growth ends next year", "no"], 12: ["Shrinking both years", "no"], 13: ["Falls behind its group next year", "no"],
+    },
+    short: {
+      1: ["Shrinking faster each year", "fits"], 2: ["Shrinking, but by less", "fits"], 3: ["Flat, then shrinking", "fits"], 4: ["Growing, then flat or shrinking", "fits"],
+      5: ["Shrinking, then recovering", "risky"], 6: ["Growing, but behind its group", "no"], 7: ["As good as its group", "no"],
+      8: ["Loss, then recovering", "risky"], 9: ["Loss, shrinking by less", "risky"], 10: ["Loss, getting worse", "risky"], 11: ["Loss, already improving", "no"], 12: ["Ahead now, behind next year", "no"], 13: ["Behind now, level or ahead next year", "no"],
+    },
+  };
+
+  /** Which of the long growth profiles this is (1 best). o: own numbers, s: group averages. */
+  function longProfile(o, s) {
+    const { e1, g1, g2 } = o, r1 = rel(g1, s.g1), r2 = rel(g2, s.g2);
+    if (r1 === null || r2 === null) return null;
+    if (e1 <= 0) return g2 > 0 && r2 >= 0 ? 9 : 10;
+    if (g1 > 0 && g2 > 0) {
+      if (r1 > 0 && r2 > 0) return g2 > g1 + FLAT ? 1 : g2 >= g1 - FLAT ? 2 : 3;
+      if (r1 < 0) return r2 >= 0 ? 5 : 6;
+      return r2 > 0 ? 5 : r2 === 0 ? 4 : 13;
+    }
+    if (g1 <= 0 && g2 > 0) return r2 >= 0 ? 8 : 7;
+    return g1 > 0 ? 11 : 12;
+  }
+
+  /** Which of the short growth profiles this is. Not the mirror image of the long list. */
+  function shortProfile(o, s) {
+    const { e1, g1, g2 } = o, r1 = rel(g1, s.g1), r2 = rel(g2, s.g2);
+    if (r1 === null || r2 === null) return null;
+    if (e1 <= 0) return g1 >= 0 ? 11 : g2 > 0 ? 8 : g2 > g1 ? 9 : 10;
+    if (r1 >= 0) return r2 >= 0 ? 7 : 12;
+    if (r2 >= 0) return 13;
+    if (g1 < -FLAT) return g2 < g1 - FLAT ? 1 : g2 < -FLAT ? 2 : 5;
+    if (g1 <= FLAT) return g2 < -FLAT ? 3 : 6;
+    return g2 <= FLAT ? 4 : 6;
+  }
+
+  /** How far a fallen stock is down its slide: too late once it has been half or more below its
+   *  three-year high (a later bounce is the turnaround phase), too early while it still holds
+   *  above its 200-day average, otherwise in the window. */
+  function slide(weekly, price, sma200) {
+    if (!Array.isArray(weekly) || weekly.length < 60 || !num(price)) return null;
+    const w = weekly.slice(-156), peak = Math.max(...w, price), at = w.lastIndexOf(peak);
+    const after = at >= 0 ? [...w.slice(at), price] : [price], low = Math.min(...after), lowAt = at >= 0 ? at + after.indexOf(low) : w.length - 1;
+    const drop = (price / peak - 1) * 100, worst = (low / peak - 1) * 100, off = weekly.length - w.length;
+    return { peak, drop, worst, low, at: at + off, lowAt: Math.min(lowAt, w.length - 1) + off, stage: worst <= -50 ? "late" : num(sma200) && price >= sma200 ? "early" : "window" };
+  }
+
+  /** For, against or context for each part of a setup. s holds plain averages. */
+  function setupMarks(dir, o, s, x) {
+    const L = dir === "long", m = {}, tri = (v, yes, no) => (v === yes ? "for" : v === no ? "against" : "context");
+    const p = L ? longProfile(o, s) : shortProfile(o, s);
+    m.profile = p === null ? "context" : { fits: "for", risky: "context", no: "against" }[PROFILES[dir][p][1]];
+    m.eg1 = tri(rel(o.g1, s.g1), L ? 1 : -1, L ? -1 : 1);
+    m.eg2 = tri(rel(o.g2, s.g2), L ? 1 : -1, L ? -1 : 1);
+    m.seq = tri(rel(o.g2, o.g1), L ? 1 : -1, L ? -1 : 1);
+    m.tail = !num(s.g1) || !num(s.g2) ? "context" : L ? (s.g2 <= 0 ? "against" : tri(rel(s.g2, s.g1), 1, -1)) : s.g2 > 0 ? "for" : "context";
+    const pes = [o.pe1, o.pe2, s.pe1, s.pe2].every(num);
+    const hi = 1 + FLAT_PE, lo = 1 - FLAT_PE;
+    const above = pes && o.pe1 > s.pe1 * hi && o.pe2 > s.pe2 * hi, below = pes && o.pe1 < s.pe1 * lo && o.pe2 < s.pe2 * lo;
+    m.pe = !pes ? "context" : L ? (above && o.pe2 < o.pe1 ? "for" : below ? "against" : "context") : below && o.pe2 > o.pe1 ? "for" : above ? "against" : "context";
+    m.peg = L ? (num(o.peg1) && num(o.peg2) && o.peg1 > 1 && o.peg2 > 1 ? "for" : "context") : num(o.peg1) && o.peg1 > 0 && num(o.g2) && o.g2 < 0 ? "for" : "context";
+    m.est = !num(x.estChange) ? "context" : tri(x.estChange > 1 ? 1 : x.estChange < -1 ? -1 : 0, L ? 1 : -1, L ? -1 : 1);
+    m.cap = !num(x.cap) ? "context" : L ? (x.cap >= LONG_CAP[0] && x.cap <= LONG_CAP[1] ? "for" : "against") : x.cap >= SHORT_CAP ? "for" : "against";
+    m.slide = L || !x.slide ? "context" : x.slide.stage === "window" ? "for" : "against";
+    m.cover = L || !num(x.days) ? "context" : x.days >= DAYS_TO_COVER[0] ? "against" : "context";
+    m.div = "context";
+    return { profile: p, marks: m };
+  }
+
   /* ------------------------------ journal merge ------------------------------ */
 
   /** Combine two copies of the journal. For each trade the most recently changed copy wins,
@@ -416,6 +604,8 @@ const TC = (() => {
     num, days, addDays, cdf, option, solveVol, volAt, legValue, unitValue, unitAt, multOf, STRUCTURES, defaultStrikes, strikesOk, nearest,
     expiryProfit, limits, breakevens, riskPerUnit, capitalPerUnit, planProblems, rewardRisk, typicalMove,
     openQty, openedQty, avgPx, fees, profit, opened, closed, rMultiple, openRisk,
+    cleanMarket, cleanFund, cleanPeers, isIso,
+    FLAT, CAP_GROWTH, CAP_PE, LONG_CAP, SHORT_CAP, DAYS_TO_COVER, PROFILES, growth, rel, ratios, ownNumbers, peerStats, longProfile, shortProfile, slide, setupMarks,
     exposures, correlation, ruleChecks, maxUnits, bootstrap, trackStats, merge,
   };
 })();

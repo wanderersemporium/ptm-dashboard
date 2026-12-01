@@ -1210,6 +1210,7 @@ def compute_stress(series, history):
     first = next((d for d, r in readings if r), None)
     hits = [[d, r["pct"]] for d, r in readings if r and r["pct"] >= STRESS_CUT]
     return {**today, "asOf": series[-1][0], "cut": STRESS_CUT, "hits": hits, "hitsFrom": first,
+            "scale": STRESS_SCALE, "q": STRESS_Q,
             "record": [list(r) for r in STRESS_RECORD]}
 
 

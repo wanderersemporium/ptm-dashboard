@@ -35,6 +35,15 @@ decisions against limits the user sets (none are filled in) and places no orders
 earnings dates and delayed option quotes (only derived volatilities are stored), and the Federal Reserve, FRED and BEA
 release calendars. `trade_calc.js` holds every calculation, with no page code.
 
+**Long and short setups.** The Fundamentals step compares each company's earnings growth, this fiscal year and next,
+with the average of its industry (every US-listed company above $3B in the same Yahoo industry, or its sector when the
+industry has fewer than five). `fund_data.py` collects the numbers; `trade_calc.js` names the growth profile and marks
+each reading for or against a long or a short. Growth is measured from the last reported fiscal year, on the analysts'
+adjusted basis. In an average one company counts for at most ±100%, and P/E uses only estimates quoted in dollars.
+
+**Show the work.** Every line of macro and micro evidence opens a picture of how its number was reached
+(`trade_show.js`): the inputs, the comparison, and the rule that scores it.
+
 Trades are private and never enter the repo or the published site. On the Mac (http://localhost:8742) `serve.py`
 saves them in `~/Library/Application Support/ptm-dashboard-journal/` with a second copy in
 `ptm-dashboard-journal-copy/`, the previous version, a dated copy for each day of changes (400 days, then one a month
