@@ -302,6 +302,10 @@ class Handler(SimpleHTTPRequestHandler):
             for key in ("watch", "groups", "calls", "checks", "view", "surveys"):
                 if key not in doc and stored.get(key):
                     doc[key] = stored[key]
+            # An older page drops the parts of a trade it does not know, without changing the trade's stamp.
+            kept = {t.get("id"): t for t in stored.get("trades") or [] if isinstance(t, dict)}
+            doc["trades"] = [kept[t["id"]] if isinstance(t, dict) and t.get("id") in kept and kept[t["id"]].get("u") == t.get("u") else t
+                             for t in doc["trades"]]
         except Exception:
             pass
         ok, j = save_journal(body["baseRev"], doc)

@@ -63,18 +63,46 @@ def as_of(series, days, digits=2, max_age=MAX_AGE, how="last"):
     return out
 
 
+def held_dates(series, days):
+    """For each day, the date its latest observation is really from (None before the first one)."""
+    out, i, cur = [], 0, None
+    for d in days:
+        while i < len(series) and series[i][0] <= d:
+            cur = series[i][0]
+            i += 1
+        out.append(cur)
+    return out
+
+
+def late_map(real, days):
+    return {str(i): r for i, (r, d) in enumerate(zip(real, days)) if r and r != d}
+
+
 def weekly(series, start, today, digits=2, **kw):
-    days = fridays(max(date.fromisoformat(start), date.fromisoformat(series[0][0])), today)
-    return {"w0": days[0], "v": as_of(series, days, digits, **kw), "last": [series[-1][0], round(series[-1][1], digits)]}
+    # never a Friday the series has not reached: an older close must not be labelled as that Friday's
+    days = [d for d in fridays(max(date.fromisoformat(start), date.fromisoformat(series[0][0])), today) if d <= series[-1][0]]
+    if not days:
+        raise ValueError("no full week in the series")
+    return {"w0": days[0], "v": as_of(series, days, digits, **kw), "late": late_map(held_dates(series, days), days),
+            "last": [series[-1][0], round(series[-1][1], digits)]}
+
+
+def every_week(series, digits=0):
+    """A series that is itself published once a week, on the same weekday."""
+    d = [date.fromisoformat(x) for x, _ in series]
+    if any((b - a).days != 7 for a, b in zip(d, d[1:])):
+        raise ValueError("not a weekly series")
+    return {"w0": series[0][0], "v": [round(v, digits) for _, v in series], "last": [series[-1][0], round(series[-1][1], digits)]}
 
 
 def curve(load, today):
     ser = {label: load(sid, "2001-06-01") for label, sid in MATS}
-    days = fridays(CURVE_START, today)
-    # a Friday with no Treasury quotes (a holiday) takes the last trading day's for every maturity alike
-    cols = [as_of(ser[label], days) for label, _ in MATS]
     now = min(ser[label][-1][0] for label, _ in MATS if label != "FF")
-    return {"mats": [label for label, _ in MATS], "w0": days[0], "y": [list(r) for r in zip(*cols)],
+    days = [d for d in fridays(CURVE_START, today) if d <= now]
+    # a Friday with no Treasury quotes (a holiday) takes the last trading day's for every maturity alike, and says so
+    real = held_dates(ser["10Y"], days)
+    cols = [as_of(ser[label], real) for label, _ in MATS]
+    return {"mats": [label for label, _ in MATS], "w0": days[0], "y": [list(r) for r in zip(*cols)], "late": late_map(real, days),
             "now": [now, [as_of(ser[label], [now])[0] for label, _ in MATS]]}
 
 
@@ -111,6 +139,15 @@ def credit(load, today):
     return out
 
 
+def size(block):
+    """How many figures a block holds, at any depth."""
+    if isinstance(block, dict):
+        return sum(size(v) for v in block.values())
+    if isinstance(block, list):
+        return sum(size(v) for v in block)
+    return 1 if isinstance(block, (int, float)) and not isinstance(block, bool) else 0
+
+
 def build(load, load_spx, prev=None, public=False, today=None, now=None, log=lambda m: None):
     """The whole block. `load(id, first date)` returns (date, value) pairs; `prev` is the previous block."""
     today, now = today or date.today(), now or datetime.now(timezone.utc)
@@ -124,7 +161,12 @@ def build(load, load_spx, prev=None, public=False, today=None, now=None, log=lam
     def put(key, make):
         for attempt in (0, 1):
             try:
-                out[key] = make()
+                got = make()
+                # an answer much shorter than what is already held is a truncated download, not news
+                n, old = size(got), size(prev.get(key))
+                if n < 0.9 * old:
+                    raise ValueError(f"only {n} of {old} points came back")
+                out[key] = got
                 return True
             except Exception as e:
                 if attempt == 0:
@@ -144,12 +186,12 @@ def build(load, load_spx, prev=None, public=False, today=None, now=None, log=lam
         hi, lo = load("DFEDTARU", "2008-12-01"), load("DFEDTARL", "2008-12-01")
         moves = [(d, v) for i, (d, v) in enumerate(hi) if i == 0 or v != hi[i - 1][1]]
         return {"range": [lo[-1][1], hi[-1][1]], "asOf": hi[-1][0], "moves": [[d, v] for d, v in moves],
-                "dff": weekly(load("DFF", "1990-01-01"), "1990-01-05", today), "assets": weekly(load("WALCL", "2002-12-01"), "2002-12-20", today, digits=0)}
+                "dff": weekly(load("DFF", "1990-01-01"), "1990-01-05", today), "assets": every_week(load("WALCL", "2002-12-01"))}
 
-    put("curve", lambda: curve(load, today))
-    put("t102", t102)
-    put("vix", lambda: weekly(load("VIXCLS", "1990-01-01"), "1990-01-05", today))
-    put("fed", fed)
+    daily = [put("curve", lambda: curve(load, today)), put("t102", t102),
+             put("vix", lambda: weekly(load("VIXCLS", "1990-01-01"), "1990-01-05", today)), put("fed", fed)]
+    if not all(daily) and prev.get("fetchedAt"):
+        out["fetchedAt"] = prev["fetchedAt"]          # the page says how old the figures are, not how recent the attempt
     put("moodys", lambda: {"aaa": weekly(load("AAA10Y", "1983-01-01"), "1983-01-07", today), "baa": weekly(load("BAA10Y", "1986-01-01"), "1986-01-03", today)})
     if not public:
         put("credit", lambda: credit(load, today))

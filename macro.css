@@ -1,4 +1,5 @@
 /* ================= the macro checklist ================= */
+.mc-list [hidden], .mc-list > [hidden] { display: none !important; }
 .mc-progress { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: center; margin: 0 0 12px; }
 .mc-prog { display: inline-flex; align-items: center; gap: 4px; }
 .mc-pip { width: 14px; height: 8px; border-radius: 3px; background: color-mix(in srgb, var(--muted) 24%, transparent); }

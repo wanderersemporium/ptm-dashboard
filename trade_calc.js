@@ -360,7 +360,7 @@ const TC = (() => {
   /** The ten things an idea needs, as ticks (true), crosses (false) and question marks (null). x: the idea's facts. */
   function ideaTicks(x) {
     const has = (s) => typeof s === "string" && s.trim().length > 0, short = x.dir === "short", all = (a) => (a.some((v) => v === false) ? false : a.every((v) => v === true) ? true : null);
-    const cats = Array.isArray(x.catalysts) ? x.catalysts.filter(isIso) : [], last = cats.slice().sort().pop(), inside = isIso(x.by) && cats.some((d) => d >= x.today && d <= x.by), S = x.kind && STRUCTURES[x.kind];
+    const cats = (Array.isArray(x.catalysts) ? x.catalysts.filter(isIso) : []).filter((d) => isIso(x.by) && d >= x.today && d <= x.by), last = cats.slice().sort().pop(), inside = cats.length > 0, S = x.kind && STRUCTURES[x.kind];
     const t3 = (v) => (v === true || v === false ? v : null);
     return [
       { id: "call", label: "Macro call recorded and recent", ok: num(x.call) && x.call <= 7 },
@@ -369,7 +369,7 @@ const TC = (() => {
       { id: "market", label: short ? "The market marks it down" : "The market pays up for it", ok: x.pe === "for" ? true : x.pe === "against" ? false : null },
       { id: "cat", label: "A catalyst inside the dates", ok: inside },
       { id: "time", label: "Timing says now", ok: x.go === "now" },
-      { id: "struct", label: "A structure that reaches the catalyst", ok: !!S && (!S.k || (isIso(x.x) && (!last || x.x >= last))) },
+      { id: "struct", label: "A structure that reaches the catalyst", ok: !S ? false : !S.k ? true : !isIso(x.x) ? false : !last ? null : x.x >= last },
       { id: "beat", label: short ? "Expected to lag sector and market" : "Expected to beat sector and market", ok: has(x.beat) },
       { id: "fit", label: short ? "Size, profile and head-checks" : "Size and growth profile", ok: x.dir ? all([t3(x.sizeOk), t3(x.fits), ...(short ? (Array.isArray(x.heads) && x.heads.length ? x.heads.map(t3) : [null]) : [])]) : null },
       { id: "conv", label: "Conviction rated", ok: num(x.conviction) },
@@ -994,7 +994,24 @@ const TC = (() => {
   const VIEW = { gdp: ["upfast", "upslow", "down"], earn: ["up", "down"], mkt: ["up", "down"], vol: ["up", "down"], liq: ["more", "less"], loop: [1, 2, 3, 4] };
   const SURVEYS = { ismM: ["pmi", "no", "inv", "prod", "emp", "sd", "ci", "prices", "backlog", "exp", "imp"], ismS: ["pmi", "ba", "no", "emp", "sd", "backlog"], umich: ["ics", "ice", "icc"] };
   const SURVEY_MAX = 150, SURVEY_MONTHS = 1500;
-  const newer = (a, b) => { const out = { ...(a || {}) }; for (const [k, v] of Object.entries(b || {})) if (!out[k] || (v.u || 0) > (out[k].u || 0)) out[k] = v; return out; };
+  const CHECK_FIELDS = ["read", "note"], VIEW_FIELDS = [...Object.keys(VIEW), "undo"];
+  /** When a field of a record was last set or cleared. A record without per-field stamps was
+   *  saved whole, so everything in it, and everything missing from it, dates from then. */
+  const fieldStamp = (r, f) => (!r ? 0 : r.s && typeof r.s === "object" ? (num(r.s[f]) ? r.s[f] : r[f] !== undefined ? 1 : 0) : r.u || 0);
+  /** Two copies of one record, field by field: what was set or cleared last wins, so two open windows never undo each other. */
+  function mergeRec(a, b, fields) {
+    if (!a || !b) return a || b;
+    const hi = (b.u || 0) > (a.u || 0) ? b : a, out = { ...hi }, s = {};
+    for (const f of fields) {
+      const x = fieldStamp(a, f), y = fieldStamp(b, f), src = y > x ? b : x > y ? a : hi;
+      delete out[f];
+      if (src[f] !== undefined) out[f] = src[f];
+      if (Math.max(x, y)) s[f] = Math.max(x, y);
+    }
+    delete out.s;
+    return Object.keys(s).length ? { ...out, s } : out;
+  }
+  const mergeAll = (a, b, fields) => { const out = { ...(a || {}) }; for (const [k, v] of Object.entries(b || {})) out[k] = Object.hasOwn(out, k) ? mergeRec(out[k], v, fields) : v; return out; };
 
   /* ------------------------------ journal merge ------------------------------ */
 
@@ -1022,10 +1039,9 @@ const TC = (() => {
     for (const c of [...(a.calls || []), ...(b.calls || [])]) { const o = calls.get(c.u); if (!o || (c.x && !o.x)) calls.set(c.u, c); }
     // the checklist: the latest record of each row, of the view, and of each survey month wins
     const surveys = {};
-    for (const k of Object.keys(SURVEYS)) { const m = newer((a.surveys || {})[k], (b.surveys || {})[k]); if (Object.keys(m).length) surveys[k] = m; }
-    const va = a.view || { u: 0 }, vb = b.view || { u: 0 };
+    for (const k of Object.keys(SURVEYS)) { const m = mergeAll((a.surveys || {})[k], (b.surveys || {})[k], SURVEYS[k]); if (Object.keys(m).length) surveys[k] = m; }
     return { v: 1, settings: (sb.u || 0) > (sa.u || 0) ? sb : sa, trades, gone, watch, groups, calls: [...calls.values()].sort((x, y) => x.u - y.u).slice(-400),
-      checks: newer(a.checks, b.checks), view: (vb.u || 0) > (va.u || 0) ? vb : va, surveys };
+      checks: mergeAll(a.checks, b.checks, CHECK_FIELDS), view: mergeRec(a.view, b.view, VIEW_FIELDS) || { u: 0 }, surveys };
   }
 
   return {
@@ -1034,7 +1050,7 @@ const TC = (() => {
     openQty, openedQty, avgPx, fees, profit, opened, closed, rMultiple, openRisk,
     cleanMarket, cleanFund, cleanPeers, cleanGuidance, guidanceRows, guidancePrice, guidanceStale, guidanceLean, isIso, capClass, cleanUniverse, universeGroup, liteMarket, searchTickers,
     FLAT, FLAT_PE, CAP_GROWTH, CAP_PE, LONG_CAP, SHORT_CAP, DAYS_TO_COVER, PROFILES, growth, rel, ratios, ownNumbers, dividendState, pegPrice, pegUsable, weakGrowth, LOW_GROWTH, PEG_MIN_GROWTH, holdPrice, yearProgress, peerStats, MAX_LEFT_OUT, longProfile, shortProfile, slide, setupMarks, screenGroup, LONG_STEPS, SHORT_STEPS,
-    CHECKS, VIEW, SURVEYS, SURVEY_MAX, SURVEY_MONTHS,
+    CHECKS, CHECK_FIELDS, VIEW, VIEW_FIELDS, SURVEYS, fieldStamp, mergeRec, SURVEY_MAX, SURVEY_MONTHS,
     weekdays, HORIZON, race, raceVerdict, ideaTicks, exposures, bookChecks, correlation, ruleChecks, maxUnits, bootstrap, trackStats, merge,
   };
 })();

@@ -53,8 +53,7 @@ owner's judgment, recorded with its date together with what was read and expecte
 a week. The old **Tide Score**, market stress, housing, small business, China and euro-area readings and the lagging
 strip are in a closed drawer at the foot of stage 3, labelled as this dashboard's own; none of them feeds the call.
 
-Lines on the checklist that are this dashboard's own, and say so where they appear: "flat" as 10-year minus 2-year
-between 0 and half a point; the 4, 13 and 52-week windows; the percent rank (share of other values below) and
+Lines on the checklist that are this dashboard's own, and say so where they appear: the 4, 13 and 52-week windows; the percent rank (share of other values below) and
 interpolated percentiles; which lens a row sits in; the two-year high and low of a survey; 58 as "near 60"; the
 months-in-a-row count; the VIX reading words; the weekly schedule of rows; the market P/E (all US-listed companies
 over $3B). Credit spreads by rating are licensed and appear only on the private copy; Moody's Aaa/Baa is the public
@@ -159,15 +158,18 @@ than 12 hours old, the page shows a red banner.
 The **⏱ History lever** replays any week back to **January 2003** (~1,250 weekly snapshots): every checklist row is
 redrawn from what was public by that date (today's revised figures, cut at that week, with approximate publication
 lags), and so are the tally, trend and housing in the drawer. **Study date** jumps to dates worth replaying, opening
-on the Friday before. Nothing can be recorded while replaying, and what followed stays hidden behind a button.
+on the Friday before. Nothing can be recorded while replaying, captions that would give away what came later are
+left out, and what followed stays hidden behind a button.
 
 Known limits of the history (an independent check on 2026-11-29 found no usable score cut-off):
 - **No predictive threshold.** Over 2003-2026 no score level beat always guessing "up" by more than one week
   in about 1,200, and cut-offs chosen on earlier data did no better on later data. The score correlates about
   +0.5 with the previous six months' return and about 0 with the next six.
 - **Not comparable with the live score.** The history uses 7 indicators; the live score uses up to 12.
-- **Publication lags are approximate**: M2 60 days, permits 50, sentiment 30. Permits were too early in 36 weeks,
-  mostly around government shutdowns.
+- **Publication lags are approximate.** The tally uses M2 60 days, permits 50, sentiment 30; permits were too early
+  in 36 weeks, mostly around government shutdowns. The checklist uses the latest usual release day of each figure,
+  checked against ALFRED's release dates for 2002 to 2026, with the shutdown months listed one by one
+  (`macro_calc.js`), so it never shows CPI, GDP, PCE, M2 or sentiment early; it can show them a few days late.
 - **Revised data**: permits revisions alone change about 20% of that indicator's signals.
 - **Credit before 2023-11-28 is a stand-in** (Moody's Baa-10Y, rescaled). It reads bearish in 48% of weeks versus
   4% for the real series since. Its 91% agreement with real high-yield on the overlap is no better than always

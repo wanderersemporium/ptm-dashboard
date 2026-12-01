@@ -11,8 +11,14 @@ const MC = (() => {
   const mKey = (m) => +m.slice(0, 4) * 12 + +m.slice(5, 7) - 1;
   const mIso = (k) => `${String(Math.floor(k / 12)).padStart(4, "0")}-${String((k % 12) + 1).padStart(2, "0")}`;
 
-  // days from the first day of the period until the figure is normally public
-  const LAG = { gs10: 32, cpi: 45, pce: 61, m2: 57, umcsent: 58, gdp: 121, tdsp: 260, mortgages: 165, hhdebt: 260, standin: 33, survey: 32, spx: 31 };
+  // Days from the first day of the period until the figure is normally public, set to the latest usual day so that
+  // replay never sees a figure early (checked against ALFRED's release dates, 2002 to 2026). LATE holds the
+  // exceptions, mostly government shutdowns. Survey lags: first business day, third business day, end of month.
+  const LAG = { gs10: 34, cpi: 53, pce: 67, m2: 58, umcsent: 32, gdp: 123, tdsp: 260, mortgages: 165, hhdebt: 260, standin: 33, spx: 31, ismM: 36, ismS: 39, umich: 32 };
+  const LATE = { cpi: { "2013-09": 59 }, gdp: { "2013-07": 129, "2018-10": 150, "2025-07": 175, "2025-10": 142 }, umcsent: { "2005-01": 34, "2006-01": 33 },
+    pce: { "2013-09": 68, "2018-12": 90, "2019-01": 87, "2025-09": 95, "2025-10": 113, "2025-11": 82, "2025-12": 81, "2026-01": 71 } };
+  /** The day a month's figure became public. */
+  const publicOn = (key, m) => addDays(m + "-01", (LATE[key] && LATE[key][m]) || LAG[key] || 0);
 
   /* ------------------------------ reading the shipped series ------------------------------ */
 
@@ -20,12 +26,12 @@ const MC = (() => {
   const okWeeks = (s) => !!s && isIso(s.w0) && Array.isArray(s.v) && s.v.length > 0 && s.v.length < 10000;
 
   /** A monthly or quarterly series as [[month, value]], gaps left out, cut to what was public on `asOf`. */
-  function months(s, asOf, lag = 0) {
+  function months(s, asOf, key) {
     if (!okMonths(s)) return [];
     const k0 = mKey(s.m0), step = s.step === 3 ? 3 : 1, out = [];
     s.v.forEach((v, i) => {
       const m = mIso(k0 + i * step);
-      if (num(v) && (!asOf || addDays(m + "-01", lag) <= asOf)) out.push([m, v]);
+      if (num(v) && (!asOf || publicOn(key, m) <= asOf)) out.push([m, v]);
     });
     return out;
   }
@@ -33,7 +39,9 @@ const MC = (() => {
   function weeks(s, asOf) {
     if (!okWeeks(s)) return [];
     const out = [];
-    for (let i = 0; i < s.v.length; i++) { const d = addDays(s.w0, i * 7); if (asOf && d > asOf) break; if (num(s.v[i])) out.push([d, s.v[i]]); }
+    // a Friday without trading carries the day its value is really from
+    const late = s.late && typeof s.late === "object" ? s.late : {};
+    for (let i = 0; i < s.v.length; i++) { const d = addDays(s.w0, i * 7); if (asOf && d > asOf) break; if (num(s.v[i])) out.push([isIso(late[i]) ? late[i] : d, s.v[i]]); }
     const l = s.last;
     if (Array.isArray(l) && isIso(l[0]) && num(l[1]) && (!asOf || l[0] <= asOf) && (!out.length || l[0] > out[out.length - 1][0])) out.push([l[0], l[1]]);
     return out;
@@ -45,6 +53,10 @@ const MC = (() => {
     return k < 0 ? null : pts[k];
   }
   const last = (pts) => (pts.length ? pts[pts.length - 1] : null);
+  /** The series with one later point added at its end. */
+  const withLast = (pts, p) => (p && (!pts.length || p[0] > pts[pts.length - 1][0]) ? [...pts, p] : pts);
+  /** The same calendar day some years earlier; 29 February becomes the 28th. */
+  const yearsBack = (iso, n) => { const y = String(+iso.slice(0, 4) - n).padStart(4, "0"), r = iso.slice(4); return y + (r === "-02-29" ? "-02-28" : r); };
 
   /* ------------------------------ simple statistics ------------------------------ */
 
@@ -74,14 +86,13 @@ const MC = (() => {
 
   /* ------------------------------ the price of money ------------------------------ */
 
-  const FLAT_BAND = 0.5;       // this dashboard's own line for "flat": 10-year minus 2-year between 0 and half a point
   /** The curve on the last Friday on or before `asOf` (or today's own column when it is later). */
   function curveAt(c, asOf) {
     if (!c || !isIso(c.w0) || !Array.isArray(c.mats) || !Array.isArray(c.y)) return null;
     const n = c.mats.length, good = (y) => Array.isArray(y) && y.length === n && y.filter(num).length >= 6;
-    if (Array.isArray(c.now) && isIso(c.now[0]) && good(c.now[1]) && (!asOf || c.now[0] <= asOf)) return { d: c.now[0], y: c.now[1] };
+    if (Array.isArray(c.now) && isIso(c.now[0]) && good(c.now[1]) && (!asOf || c.now[0] <= asOf)) return { d: c.now[0], f: c.now[0], y: c.now[1] };
     let i = asOf ? Math.floor(daysBetween(c.w0, asOf) / 7) : c.y.length - 1;
-    for (i = Math.min(i, c.y.length - 1); i >= 0; i--) if (good(c.y[i])) return { d: addDays(c.w0, i * 7), y: c.y[i] };
+    for (i = Math.min(i, c.y.length - 1); i >= 0; i--) if (good(c.y[i])) { const f = addDays(c.w0, i * 7); return { d: c.late && isIso(c.late[i]) ? c.late[i] : f, f, y: c.y[i] }; }
     return null;
   }
   const yieldAt = (c, p, m) => { const i = c.mats.indexOf(m); return p && i >= 0 && num(p.y[i]) ? p.y[i] : null; };
@@ -92,12 +103,12 @@ const MC = (() => {
     const ten = yieldAt(c, p, "10Y");
     return num(ten) ? c.mats.filter((m, i) => !["10Y", "20Y"].includes(m) && num(p.y[i]) && p.y[i] > ten) : [];
   }
-  /** What the shape looks like by this dashboard's own lines. The owner decides. */
+  /** 10-year minus 2-year and its sign. The shape itself is the owner's to judge. */
   function shape(c, p) {
     const ten = yieldAt(c, p, "10Y"), two = yieldAt(c, p, "2Y");
     if (!num(ten) || !num(two)) return null;
     const s = Math.round((ten - two) * 100) / 100;
-    return { spread: s, look: s < 0 ? "inverted" : s <= FLAT_BAND ? "flat" : "normal", sign: s > 0 ? "positive" : s < 0 ? "negative" : "at zero" };
+    return { spread: s, sign: s > 0 ? "positive" : s < 0 ? "negative" : "at zero" };
   }
   /** 10-year yield minus the past year's CPI, by month. A month whose year-ago CPI was never published has no value. */
   function realYield(gs10, cpi) {
@@ -141,9 +152,9 @@ const MC = (() => {
   const PARTS_S = [["ba", "Business activity"], ["no", "New orders"], ["emp", "Employment"], ["sd", "Supplier deliveries"], ["backlog", "Backlog of orders"]];
   const isMonth = (m) => typeof m === "string" && /^(19|20)\d\d-(0[1-9]|1[0-2])$/.test(m);
 
-  /** One field of a private survey store as [[month, value]]. */
-  function survey(store, field, asOf) {
-    return Object.keys(store || {}).filter((m) => isMonth(m) && num(store[m][field]) && (!asOf || addDays(m + "-01", LAG.survey) <= asOf)).sort().map((m) => [m, store[m][field]]);
+  /** One field of a private survey store as [[month, value]], cut to what had been released by a date. */
+  function survey(store, field, asOf, kind = "ismS") {
+    return Object.keys(store || {}).filter((m) => isMonth(m) && num(store[m][field]) && (!asOf || publicOn(kind, m) <= asOf)).sort().map((m) => [m, store[m][field]]);
   }
   /** Highest and lowest reading of the past `n` months with how long ago each was. This dashboard's own aid. */
   function extremes(pts, n = 24) {
@@ -162,19 +173,21 @@ const MC = (() => {
     const ch = p && mKey(l[0]) - mKey(p[0]) === 1 ? l[1] - p[1] : null;
     return { m: l[0], v: l[1], above: l[1] > 50, ch, dir: ch === null ? null : ch > 0 ? "up" : ch < 0 ? "down" : "flat" };
   }
-  /** Two releases in a row: a low or high print is only a potential turn until the next month agrees. */
+  const NEAR_60 = 58;          // this dashboard's own line for a reading "near 60"
+  /** Two releases in a row. One low or high print is never a turn: a low becomes a potential trough only when the next
+   *  month is higher on the headline and on the leading components; a high becomes a potential peak only when the fall
+   *  continues. turn says whether that has happened; parts whether the components agree (null: not entered). */
   function twoRelease(pts, ...parts) {
-    const n = pts.length;
-    if (n < 3) return null;
-    const [a, b, c] = pts.slice(-3), next = mKey(b[0]) - mKey(a[0]) === 1 && mKey(c[0]) - mKey(b[0]) === 1;
-    if (!next) return null;
-    const rose = (s, m) => { const st = new Map(step(s)); return num(st.get(m)) ? st.get(m) > 0 : null; };
-    const agree = (m, want) => { const r = parts.filter((s) => s.length).map((s) => rose(s, m)); return r.length ? r.every((x) => x === want) : null; };
-    if (c[1] < 50 && c[1] < b[1]) return { kind: "trough", stage: 1, at: c };
-    if (b[1] < 50 && c[1] > b[1]) return { kind: "trough", stage: agree(c[0], true) === false ? 1 : 2, at: b, then: c, parts: agree(c[0], true) };
-    if (a[1] >= 58 && b[1] < a[1] && c[1] < b[1]) return { kind: "peak", stage: 3, at: a, then: c, parts: agree(c[0], false) };
-    if (b[1] >= 58 && c[1] < b[1]) return { kind: "peak", stage: 2, at: b, then: c, parts: agree(c[0], false) };
-    if (c[1] >= 58) return { kind: "peak", stage: 1, at: c };
+    if (pts.length < 3) return null;
+    const [a, b, c] = pts.slice(-3);
+    if (mKey(b[0]) - mKey(a[0]) !== 1 || mKey(c[0]) - mKey(b[0]) !== 1) return null;
+    const moved = (s, m) => { const v = new Map(step(s)).get(m); return num(v) && v !== 0 ? v > 0 : null; };
+    const agree = (want) => { const r = parts.map((s) => moved(s, c[0])); return !r.length || r.some((x) => x === null) ? null : r.every((x) => x === want); };
+    if (b[1] < 50 && b[1] <= a[1] && c[1] > b[1]) { const p = agree(true); return { kind: "trough", stage: 2, turn: p === true, at: b, then: c, parts: p }; }
+    if (c[1] < 50 && c[1] <= b[1]) return { kind: "trough", stage: 1, turn: false, at: c, parts: null };
+    if (a[1] >= NEAR_60 && b[1] < a[1] && c[1] < b[1]) { const p = agree(false); return { kind: "peak", stage: 3, turn: p === true, at: a, then: c, parts: p }; }
+    if (b[1] >= NEAR_60 && c[1] < b[1]) return { kind: "peak", stage: 2, turn: false, at: b, then: c, parts: null };
+    if (c[1] >= NEAR_60) return { kind: "peak", stage: 1, turn: false, at: c, parts: null };
     return null;
   }
 
@@ -203,12 +216,12 @@ const MC = (() => {
 
   /* ------------------------------ the routine ------------------------------ */
 
-  const EVERY = { W: 7, M: 31, Q: 92 };
   /** Whether a check is due again: looked at within its interval or not. */
   function due(check, cadence, today) {
     if (!check || !isIso(check.d)) return { due: true, days: null };
-    const n = daysBetween(check.d, today);
-    return { due: n > EVERY[cadence], days: n };
+    const n = daysBetween(check.d, today), quarter = (d) => Math.floor(mKey(d) / 3);
+    // weekly: the past seven days. Monthly and quarterly: this calendar month or quarter, as releases follow the calendar
+    return { due: cadence === "M" ? mKey(check.d) < mKey(today) : cadence === "Q" ? quarter(check.d) < quarter(today) : n > 7, days: n };
   }
   /** The private view saved with a call: which toggles are complete, and the situation they describe. */
   function situation(v) {
@@ -216,7 +229,7 @@ const MC = (() => {
     return g === null || m === null ? null : `${m}-${g}`;
   }
 
-  return { num, isIso, isMonth, addDays, daysBetween, mKey, mIso, LAG, months, weeks, at, last, pctRank, percentile, change, step,
-    FLAT_BAND, curveAt, yieldAt, moves, aboveTen, shape, realYield, marketPE, MODERN, money,
-    PARTS_M, EXTRA_M, PARTS_S, survey, extremes, headline, twoRelease, ZONES, zone, run, offPeak, EVERY, due, situation };
+  return { num, isIso, isMonth, addDays, daysBetween, mKey, mIso, LAG, LATE, publicOn, months, weeks, at, last, withLast, yearsBack, pctRank, percentile, change, step,
+    curveAt, yieldAt, moves, aboveTen, shape, realYield, marketPE, MODERN, money,
+    PARTS_M, EXTRA_M, PARTS_S, survey, extremes, headline, NEAR_60, twoRelease, ZONES, zone, run, offPeak, due, situation };
 })();

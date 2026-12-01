@@ -48,6 +48,8 @@ const TW = (() => {
     const txt = (x) => (typeof x === "string" ? x : "");
     const amount = (x, lo = 0) => (num(x) && x > lo && x < 1e12 ? x : undefined);
     const stamp = (x) => (num(x) && x > 0 ? Math.min(x, Date.now() + 86400000) : 1);   // nothing from the far future can win every merge
+    // per-field stamps of the checklist's records: only known fields, only real times
+    const stampsOf = (r, fields) => { const s = {}; for (const f of fields) { const v = obj(obj(r).s)[f]; if (num(v) && v > 0) s[f] = stamp(v); } return Object.keys(s).length ? { s } : {}; };
     const bag = (o, spec) => { const out = {}; for (const [k, f] of Object.entries(spec)) { const v = f(obj(o)[k]); if (v !== undefined && v !== "") out[k] = v; } return out; };
     const day = (x) => (isDate(x) ? x : undefined);
     const flag = (x) => (x === true ? true : undefined);
@@ -62,22 +64,22 @@ const TW = (() => {
     for (const [k, w] of Object.entries(obj(doc.watch))) if (isTicker(k) && w && typeof w === "object" && num(w.u)) d.watch[k] = { u: stamp(w.u), on: w.on ? 1 : 0, ...(txt(w.n) ? { n: txt(w.n).slice(0, 60) } : {}) };
     const seen = new Set();
     for (const c of arr(doc.calls).map(obj)) {
-      if (!num(c.u) || c.u <= 0 || seen.has(c.u) || !Object.hasOwn(CALLS, c.v) || !isDate(c.d)) continue;
+      if (!num(c.u) || c.u <= 0 || c.u > 1e14 || seen.has(c.u) || !Object.hasOwn(CALLS, c.v) || !isDate(c.d)) continue;
       seen.add(c.u);
       const held = { ...viewOf(c.view) }, reads = readsOf(obj(c.view).reads);
       if (Object.keys(reads).length) held.reads = reads;
-      d.calls.push({ u: stamp(c.u), d: c.d, v: c.v, ...(txt(c.note) ? { note: txt(c.note).slice(0, 400) } : {}), ...(num(c.tide) ? { tide: c.tide } : {}), ...(Object.keys(held).length ? { view: held } : {}), ...(c.x ? { x: 1 } : {}) });
+      d.calls.push({ u: c.u, d: c.d, v: c.v, ...(txt(c.note) ? { note: txt(c.note).slice(0, 400) } : {}), ...(num(c.tide) ? { tide: c.tide } : {}), ...(Object.keys(held).length ? { view: held } : {}), ...(c.x ? { x: 1 } : {}) });
     }
     for (const [k, c] of Object.entries(obj(doc.checks))) {
       if (!Object.hasOwn(TC.CHECKS, k) || !c || typeof c !== "object" || !num(c.u) || !isDate(c.d)) continue;
-      d.checks[k] = { u: stamp(c.u), d: c.d, ...(Object.hasOwn(TC.CHECKS[k].reads, c.read) ? { read: c.read } : {}), ...(txt(c.note) ? { note: txt(c.note).slice(0, 400) } : {}) };
+      d.checks[k] = { u: stamp(c.u), d: c.d, ...(Object.hasOwn(TC.CHECKS[k].reads, c.read) ? { read: c.read } : {}), ...(txt(c.note) ? { note: txt(c.note).slice(0, 400) } : {}), ...stampsOf(c, TC.CHECK_FIELDS) };
     }
-    if (num(obj(doc.view).u)) d.view = { u: doc.view.u > 0 ? stamp(doc.view.u) : 0, ...viewOf(doc.view) };
+    if (num(obj(doc.view).u)) d.view = { u: doc.view.u > 0 ? stamp(doc.view.u) : 0, ...viewOf(doc.view), ...stampsOf(doc.view, TC.VIEW_FIELDS) };
     for (const [kind, fields] of Object.entries(TC.SURVEYS)) {
       const months = {};
       for (const [m, row] of Object.entries(obj(obj(doc.surveys)[kind])).sort().slice(-TC.SURVEY_MONTHS)) {
         if (!/^(19|20)\d\d-(0[1-9]|1[0-2])$/.test(m) || !row || typeof row !== "object" || !num(row.u)) continue;
-        months[m] = { u: stamp(row.u) };            // a month with no figures left is a deletion, and is kept as one
+        months[m] = { u: stamp(row.u), ...stampsOf(row, fields) };            // a month with no figures left is a deletion, and is kept as one
         for (const f of fields) if (num(row[f]) && row[f] >= 0 && row[f] <= TC.SURVEY_MAX) months[m][f] = row[f];
       }
       if (Object.keys(months).length) d.surveys[kind] = months;
@@ -129,10 +131,10 @@ const TW = (() => {
   const readLocal = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
   function writeLocal(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 
-  const side = () => { const o = readLocal(SIDEKEY); return sane({ trades: [], ...(o && typeof o === "object" && !Array.isArray(o) ? { watch: o.watch, groups: o.groups, calls: o.calls, checks: o.checks, view: o.view, surveys: o.surveys } : {}) }); };
-  const keepSide = () => writeLocal(SIDEKEY, { watch: J.doc.watch, groups: J.doc.groups, calls: J.doc.calls, checks: J.doc.checks, view: J.doc.view, surveys: J.doc.surveys });
+  const side = () => { const o = readLocal(SIDEKEY); return sane({ trades: [], ...(o && typeof o === "object" && !Array.isArray(o) ? o : {}) }); };
+  const keepSide = () => writeLocal(SIDEKEY, J.doc);
   async function loadJournal() {
-    J.doc = TC.merge(sane(readLocal(KEY)), side());        // a page from before the list existed may have rewritten the journal without it
+    J.doc = TC.merge(side(), sane(readLocal(KEY)));        // an older page may have rewritten the journal without the newer parts; on a tie the side copy stands
     if (!onMac) return;
     try {
       const r = await fetch("/journal", { cache: "no-store" });
@@ -244,17 +246,17 @@ const TW = (() => {
   const calls = () => J.doc.calls.filter((c) => !c.x);
   const call = () => { const c = calls(); return c.length ? c[c.length - 1] : null; };
   function setCall(v, note) {
-    if (!Object.hasOwn(CALLS, v)) return;
+    if (!Object.hasOwn(CALLS, v) || replaying()) return;
     const last = J.doc.calls.length ? J.doc.calls[J.doc.calls.length - 1].u : 0;
     // what you saw and expected that day is frozen with the call
-    const { u: _, ...held } = J.doc.view, reads = {};
+    const { u: _, s: __, ...held } = J.doc.view, reads = {};
     for (const [k, c] of Object.entries(J.doc.checks)) if (c.read) reads[k] = c.read;
     const view = { ...held, ...(Object.keys(reads).length ? { reads } : {}) };
     J.doc.calls.push({ u: Math.max(Date.now(), last + 1), d: today(), v, ...(trim(note) ? { note: trim(note).slice(0, 400) } : {}), ...(CURRENT && CURRENT.tide && num(CURRENT.tide.score) ? { tide: CURRENT.tide.score } : {}), ...(Object.keys(view).length ? { view } : {}) });
     save();
     listChanged();
   }
-  function withdrawCall(u) { const c = J.doc.calls.find((x) => x.u === u); if (c) { c.x = 1; save(); listChanged(); } }
+  function withdrawCall(u) { if (replaying()) return; const c = J.doc.calls.find((x) => x.u === u); if (c) { c.x = 1; save(); listChanged(); } }
   /** The unbroken run the current call belongs to: when the lean began, its latest reason, and when it was last confirmed. */
   function callRun() {
     const all = calls();
@@ -268,37 +270,49 @@ const TW = (() => {
   const callText = () => { const c = call(); return c ? `${CALLS[c.v]}, set ${c.d} (${inDays(c.d)})` : "not recorded yet"; };
 
   /* ---- the macro checklist: what you looked at, how you read it, and the survey figures you entered. Private. ---- */
-  const stampAfter = (o) => Math.max(Date.now(), ((o && o.u) || 0) + 1);
+  const replaying = () => typeof CURRENT_HIST !== "undefined" && CURRENT_HIST !== null;      // looking at the past: nothing is recorded
   const looked = (id) => (Object.hasOwn(J.doc.checks, id) ? J.doc.checks[id] : null);
+  /** A record with some of its fields changed, each stamped so that another window's changes to the others survive. */
+  function changed(old, next, fields) {
+    const u = Math.max(Date.now(), ((old && old.u) || 0) + 1), s = {}, out = { u };
+    for (const f of fields) {
+      const same = old && old[f] === next[f] && (old[f] !== undefined || next[f] === undefined), t = same ? TC.fieldStamp(old, f) : u;
+      if (next[f] !== undefined) out[f] = next[f];
+      if ((old || next[f] !== undefined) && t) s[f] = t;
+    }
+    return { ...out, ...(Object.keys(s).length ? { s } : {}) };
+  }
   /** Record that a row was looked at today, optionally with a read or a note. */
   function setCheck(id, patch = {}) {
-    if (!Object.hasOwn(TC.CHECKS, id)) return;
-    const old = looked(id) || {}, next = { ...old, ...patch, u: stampAfter(old), d: today() };
+    if (!Object.hasOwn(TC.CHECKS, id) || replaying()) return;
+    const old = looked(id), next = { ...(old || {}), ...patch };
     if (!next.read || !Object.hasOwn(TC.CHECKS[id].reads, next.read)) delete next.read;
     if (trim(next.note)) next.note = trim(next.note).slice(0, 400); else delete next.note;
-    J.doc.checks[id] = next;
+    J.doc.checks[id] = { ...changed(old, next, TC.CHECK_FIELDS), d: today() };
     save();
     macroChanged();
   }
   function setView(patch) {
-    const next = { ...J.doc.view, ...patch, u: stampAfter(J.doc.view) };
+    if (replaying()) return;
+    const old = J.doc.view, next = { ...old, ...patch };
     for (const [k, ok] of Object.entries(TC.VIEW)) if (!ok.includes(next[k])) delete next[k];
     if (trim(next.undo)) next.undo = trim(next.undo).slice(0, 400); else delete next.undo;
-    J.doc.view = next;
+    J.doc.view = changed(old, next, TC.VIEW_FIELDS);
     save();
     macroChanged();
   }
   const survey = (kind) => (Object.hasOwn(J.doc.surveys, kind) ? J.doc.surveys[kind] : {});
-  /** Store one or many months of a survey: [[month, {field: number}]]. An empty record removes the month. Returns how many were stored. */
-  function setSurvey(kind, rows) {
-    if (!Object.hasOwn(TC.SURVEYS, kind)) return 0;
+  /** Store one or many months of a survey: [[month, {field: number}]]. With add, figures not given keep what was
+   *  stored; without it the month becomes exactly what is given (nothing: removed). Returns how many were stored. */
+  function setSurvey(kind, rows, add) {
+    if (!Object.hasOwn(TC.SURVEYS, kind) || replaying()) return 0;
     const store = J.doc.surveys[kind] || (J.doc.surveys[kind] = {});
     let n = 0;
     for (const [m, vals] of rows) {
       if (!/^(19|20)\d\d-(0[1-9]|1[0-2])$/.test(m)) continue;
-      const rec = { u: stampAfter(store[m]) };
-      for (const f of TC.SURVEYS[kind]) if (num(vals[f]) && vals[f] >= 0 && vals[f] <= TC.SURVEY_MAX) rec[f] = vals[f];
-      store[m] = rec;
+      const old = store[m], next = {};
+      for (const f of TC.SURVEYS[kind]) { const v = num(vals[f]) ? vals[f] : add && old ? old[f] : undefined; if (num(v) && v >= 0 && v <= TC.SURVEY_MAX) next[f] = v; }
+      store[m] = changed(old, next, TC.SURVEYS[kind]);
       n++;
     }
     if (n) { save(); macroChanged(true); }
@@ -515,7 +529,8 @@ const TW = (() => {
       }
     } else if (step === "risk") {
       const early = t.skips.some((s) => s.step === "fund");
-      if (!early && gate(t, "fund").length) out.push("Go back to Fundamentals: " + gate(t, "fund")[0]);
+      if (!mustHave(t, "fund")) out.push("Go back to Fundamentals: choose a side and say why the market prices it this way.");
+      else if (!early && gate(t, "fund").length) out.push("Go back to Fundamentals: " + gate(t, "fund")[0]);
       if (TC.planProblems(t.dir, t.time, today()).length) out.push("Go back to Timing: the levels need attention.");
       else if (t.time.go !== "now") out.push("Go back to Timing: decide to put it on now, or wait.");
       else if (gate(t, "struct").length) out.push("Go back to Trade structure: " + gate(t, "struct")[0]);
@@ -973,8 +988,8 @@ const TW = (() => {
       try {
         const raw = JSON.parse(await f.files[0].text());
         const d = sane(raw.doc && raw.doc.trades ? raw.doc : raw);
-        const listed = Object.keys(d.watch).length, extras = listed + d.calls.length + Object.keys(d.groups).length;
-        if (!d.trades.length && !RULES.some((k) => num(d.settings[k])) && !extras) throw new Error("there are no trades and no list in that file");
+        const listed = Object.keys(d.watch).length, extras = listed + d.calls.length + Object.keys(d.groups).length + Object.keys(d.checks).length + Object.keys(d.surveys).length + (d.view.u ? 1 : 0);
+        if (!d.trades.length && !RULES.some((k) => num(d.settings[k])) && !extras) throw new Error("there is nothing of yours in that file");
         const n = J.doc.trades.length;
         install(TC.merge(J.doc, d));
         save();
@@ -1530,7 +1545,7 @@ const TW = (() => {
   /** For a short judged to be still topping: has the fall been confirmed? */
   function confirmPair(t, k) {
     const c = microContext(t, k), m = k.m, est = c && num(c.estChange) ? c.estChange < -1 : null, px = num(m.sma200) && num(m.lo55) ? m.price < m.sma200 && m.price < m.lo55 : null, box = el("div", "tw-checks");
-    for (const [name, ok, note] of [["Analysts have cut next year’s estimate", est, c && num(c.estChange) ? `${signed(c.estChange)} over 90 days` : "no data"], ["Price has broken lower", px, num(m.sma200) ? "below its 200-day average and its 55-day low (this dashboard’s own definition)" : "no data"]]) { const d = el("div", "tw-checkbox " + (ok === true ? "yes" : ok === false ? "no" : "open")); d.append(el("strong", null, (ok === true ? "✓ " : ok === false ? "✗ " : "? ") + name), el("span", null, note)); box.append(d); }
+    for (const [name, ok, note] of [["Analysts have cut next year’s estimate by more than 1% (this dashboard’s own line)", est, c && num(c.estChange) ? `${signed(c.estChange)} over 90 days` : "no data"], ["Price has broken lower", px, num(m.sma200) ? "below its 200-day average and its 55-day low (this dashboard’s own definition)" : "no data"]]) { const d = el("div", "tw-checkbox " + (ok === true ? "yes" : ok === false ? "no" : "open")); d.append(el("strong", null, (ok === true ? "✓ " : ok === false ? "✗ " : "? ") + name), el("span", null, note)); box.append(d); }
     const w = el("div", "tw-field");
     w.append(el("span", "tw-flabel", "You judged it still topping. Is the fall confirmed?"), box);
     return w;

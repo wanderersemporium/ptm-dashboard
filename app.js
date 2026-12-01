@@ -699,10 +699,12 @@ function renderCall(data) {
   const note = document.createElement("input");
   note.type = "text"; note.maxLength = 400; note.placeholder = "Why, in a line (optional)"; note.value = keep;
   note.setAttribute("aria-label", "Why, in a line");
+  note.disabled = CURRENT_HIST !== null;
   for (const [v, label] of Object.entries(TW.CALLS)) {
     const b = el("button", "ghost-btn", (v === "long" ? "▲ " : v === "short" ? "▼ " : "◆ ") + label);
     b.type = "button";
     b.setAttribute("aria-pressed", String(!!cur && cur.v === v));
+    b.disabled = CURRENT_HIST !== null;          // nothing is recorded while looking at the past
     b.addEventListener("click", () => { if (!TW.settled()) return; const why = note.value; note.value = ""; TW.setCall(v, why); });
     group.append(b);
   }
@@ -724,7 +726,7 @@ function renderCall(data) {
       const chip = el("span", "call-chip " + c.v, `${c.d.slice(5)} ${c.v === "long" ? "▲" : c.v === "short" ? "▼" : "◆"}`);
       chip.title = `${c.d}: ${TW.CALLS[c.v]}${c.note ? " — " + c.note : ""}${c.view && loaded("MACRO") && MC.situation(c.view) ? ` (situation ${MC.situation(c.view)})` : ""}`;
       strip.append(chip);
-      if (i === log.length - 1) { const u = el("button", "ghost-btn call-undo", "Undo last"); u.type = "button"; u.title = "Remove the most recent entry"; u.addEventListener("click", () => { if (TW.settled()) TW.withdrawCall(c.u); }); strip.append(u); }
+      if (i === log.length - 1) { const u = el("button", "ghost-btn call-undo", "Undo last"); u.type = "button"; u.title = "Remove the most recent entry"; u.disabled = CURRENT_HIST !== null; u.addEventListener("click", () => { if (TW.settled()) TW.withdrawCall(c.u); }); strip.append(u); }
     });
     card.append(strip);
   }
@@ -1938,17 +1940,19 @@ function initHistoryControls() {
     clearTimeout(t);
     t = setTimeout(() => setHistory(i >= rows.length - 1 ? null : i), 140);
   });
-  $("#history-today").addEventListener("click", () => { $("#study-dates").value = ""; setHistory(null); });
+  $("#history-today").addEventListener("click", () => setHistory(null));
   // dates the investment philosophy studies. They are mostly Sundays; each opens on the Friday before, and both dates are shown.
   const pick = $("#study-dates");
   for (const [d, why] of STUDY) { const o = document.createElement("option"); o.value = d; o.textContent = `${d}: ${why}`; pick.append(o); }
   pick.addEventListener("change", () => {
-    if (!pick.value || !CURRENT || !CURRENT.history) return;
+    const want = pick.value;
+    pick.value = "";            // so the same date can be chosen again
+    if (!want || !CURRENT || !CURRENT.history) return;
     const rows = CURRENT.history.rows;
-    let i = rows.findIndex((r) => r.d > pick.value) - 1;
+    let i = rows.findIndex((r) => r.d > want) - 1;
     if (i === -2) i = rows.length - 1;
     if (i < 0) return;
-    STUDY_NOTE[rows[i].d] = `the Friday on or before ${pick.value}`;
+    STUDY_NOTE[rows[i].d] = `the Friday on or before ${want}`;
     setHistory(i);
   });
 }
