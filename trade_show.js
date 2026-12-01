@@ -1,4 +1,4 @@
-/* PTM trade workflow — "show your work": every piece of macro and micro evidence as a
+/* Trade workflow — "show your work": every piece of macro and micro evidence as a
    row with a miniature, opening to a picture of how its number was reached. Draws only;
    the numbers come from data.json and trade_calc.js. */
 "use strict";
@@ -10,13 +10,13 @@ const TWShow = (ui) => {
   const txt = (svg, s, x, y, o) => { const t = ui.txt(svg, s, x, y, o); t.style.stroke = "var(--surface)"; t.style.strokeWidth = "3.5px"; t.style.paintOrder = "stroke"; t.style.strokeLinejoin = "round"; return t; };
   const onFill = (t) => { t.style.fill = "#fff"; t.style.stroke = "none"; return t; };
   const STOCK = "var(--series-1)", GROUP = "var(--series-2)", MUTED = "var(--muted)", INK = "var(--ink)", INK2 = "var(--ink-2)";
-  const UP = "var(--div-pos)", DOWN = "var(--div-neg)";
+  const UP = "var(--div-pos)", DOWN = "var(--div-neg)", GUIDE = "var(--series-3)";
   const MARKS = { for: "✓", against: "✗", context: "•" };
   const x1 = (v) => (num(v) ? v.toFixed(1) + "×" : "—");
   const g0 = (v) => (num(v) ? signed(v, Math.abs(v) < 10 ? 1 : 0) : "—");
   const epsUsd = (v) => (num(v) ? (v < 0 ? "−$" : "$") + Math.abs(v).toFixed(2) : "—");
-  const bigUsd = (v) => (!num(v) ? "—" : Math.abs(v) >= 1e12 ? "$" + (v / 1e12).toFixed(2) + "T" : Math.abs(v) >= 1e9 ? "$" + (v / 1e9).toFixed(Math.abs(v) >= 1e11 || v % 1e9 === 0 ? 0 : 1) + "B" : "$" + (v / 1e6).toFixed(0) + "M");
-  const big3Usd = (v) => (!num(v) ? "—" : Math.abs(v) >= 1e12 ? "$" + (v / 1e12).toFixed(3) + "T" : Math.abs(v) >= 1e9 ? "$" + (v / 1e9).toFixed(Math.abs(v) >= 1e11 ? 1 : 2) + "B" : "$" + (v / 1e6).toFixed(Math.abs(v) >= 1e8 ? 0 : 1) + "M");
+  const bigUsd = (v) => (!num(v) ? "—" : Math.abs(v) >= 1e12 ? "$" + (v / 1e12).toFixed(2) + "T" : Math.abs(v) >= 1e9 ? "$" + (v / 1e9).toFixed(Math.abs(v) >= 1e11 || v % 1e9 === 0 ? 0 : Math.abs(v) >= 1e10 ? 1 : 2) + "B" : "$" + (v / 1e6).toFixed(0) + "M");
+  const big3Usd = (v) => (!num(v) ? "—" : Math.abs(v) >= 1e12 ? "$" + (v / 1e12).toFixed(3) + "T" : Math.abs(v) >= 1e9 ? "$" + (v / 1e9).toFixed(Math.abs(v) >= 1e11 ? 1 : Math.abs(v) >= 1e10 ? 2 : 3) + "B" : "$" + (v / 1e6).toFixed(1) + "M");
   // company accounts are not always in dollars
   const big = bigUsd, eps$ = epsUsd;
   const inCur = (cur, f) => (v) => (!cur || cur === "USD" ? f(v) : f(v).replace("$", "") + " " + cur);
@@ -92,7 +92,7 @@ const TWShow = (ui) => {
     const H = o.h || 230, B = o.bars;
     frame(host, H, o.aria, (svg, W) => {
       const L = 8, R = 8, T = o.arrows ? 46 : 24, Bt = 34;
-      const all = B.flatMap((b) => [b.v, b.low, b.high]).filter(num);
+      const all = B.flatMap((b) => [b.v, b.low, b.high, b.guide && b.guide.low, b.guide && b.guide.high]).filter(num);
       let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
       const padv = (hi - lo || 1) * 0.1; hi += hi > 0 ? padv : 0; lo -= lo < 0 ? padv * 1.4 : 0;
       if (hi === lo) hi = lo + 1;
@@ -107,6 +107,15 @@ const TWShow = (ui) => {
         } else if (b.kind === "ext") rect(svg, x, top, bw, h, "transparent", { stroke: c, dash: "4 3" });
         else rect(svg, x, top, bw, h, c, { op: b.dim ? ".4" : "1" });
         if (num(b.low) && num(b.high) && b.high > b.low) { const m = cx(i) + bw * 0.32; line(svg, m, y(b.low), m, y(b.high), { c: INK, w: 1.5 }); for (const e of [b.low, b.high]) line(svg, m - 5, y(e), m + 5, y(e), { c: INK, w: 1.5 }); }
+        if (b.guide) {       // what the company itself forecast: a bracket on the left of the bar
+          const m = cx(i) - bw / 2 - 7, a = num(b.guide.low) ? b.guide.low : b.guide.high, z = num(b.guide.high) ? b.guide.high : b.guide.low, open = !num(b.guide.low) || !num(b.guide.high);
+          line(svg, m, y(a), m, y(z), { c: GUIDE, w: 3 });
+          for (const e of [a, z]) line(svg, m - 4, y(e), m + 6, y(e), { c: GUIDE, w: 2.5 });
+          if (open) {          // "at least" points up from its level, "at most" points down
+            const s = num(b.guide.low) ? -1 : 1, y0 = y(a), hd = svgEl("path", { d: `M${m - 5},${y0 + s * 12}L${m + 1},${y0 + s * 22}L${m + 7},${y0 + s * 12}Z` });
+            line(svg, m + 1, y0, m + 1, y0 + s * 13, { c: GUIDE, w: 3 }); hd.style.fill = GUIDE; svg.append(hd);
+          } else if (a === z) dot(svg, m + 1, y(a), 4, GUIDE, { ring: true });
+        }
         txt(svg, o.fmt(b.v), num(b.high) && b.high > b.low ? cx(i) - 6 : cx(i), b.v >= 0 ? Math.min(top, num(b.high) ? Math.max(top - 2, y(b.high) + 4) : top) - 5 : top + h + 13, { a: "middle", size: 12, w: 650, fill: INK });
         txt(svg, b.label, cx(i), H - 18, { a: "middle", size: 11, fill: INK2 });
         if (b.sub && slot > b.sub.length * 5) txt(svg, b.sub, cx(i), H - 5, { a: "middle", size: 10 });
@@ -124,7 +133,7 @@ const TWShow = (ui) => {
       const api = { n: B.length, at: (rx) => Math.max(0, Math.min(B.length - 1, Math.floor((rx - L) / slot))), show(i, cxp, cyp) {
         const b = B[i], r = svg.getBoundingClientRect();
         if (!b || !num(b.v)) return;
-        tooltip.show(ttRows(b.full || b.label, [{ label: b.what || "Value", color: b.color || STOCK, value: o.fmt(b.v) }, ...(num(b.done) ? [{ label: "Reported so far", color: STOCK, value: o.fmt(b.done) }] : []), ...(num(b.low) ? [{ label: "Analyst range", color: INK, value: `${o.fmt(b.low)} to ${o.fmt(b.high)}` }] : [])]), cxp ?? r.left + cx(i), cyp ?? r.top + H / 2);
+        tooltip.show(ttRows(b.full || b.label, [{ label: b.what || "Value", color: b.color || STOCK, value: o.fmt(b.v) }, ...(num(b.done) ? [{ label: "Reported so far", color: STOCK, value: o.fmt(b.done) }] : []), ...(num(b.low) ? [{ label: "Analyst range", color: INK, value: `${o.fmt(b.low)} to ${o.fmt(b.high)}` }] : []), ...(b.guide ? [{ label: "Company guidance", color: GUIDE, value: b.guide.text }] : [])]), cxp ?? r.left + cx(i), cyp ?? r.top + H / 2);
       } };
       return api;
     });
@@ -194,7 +203,7 @@ const TWShow = (ui) => {
       if (num(o.mean)) { line(svg, x(o.mean), mid - 32, x(o.mean), mid + 34, { c: GROUP, w: 3 }); }
       if (num(o.median)) line(svg, x(o.median), mid - 22, x(o.median), mid + 34, { c: GROUP, w: 1.5, dash: "3 3" });
       const labs = [];
-      if (num(o.mean)) labs.push({ x: x(o.mean), t: `average ${(o.lab || o.fmt)(o.mean)}`, c: INK2 });
+      if (num(o.mean)) labs.push({ x: x(o.mean), t: `${o.word || "average"} ${(o.lab || o.fmt)(o.mean)}`, c: INK2 });
       if (num(o.own)) { dot(svg, x(o.own), mid, 8, STOCK, { ring: true }); labs.push({ x: x(o.own), t: `${o.sym} ${(o.lab || o.fmt)(o.own)}`, c: INK, w: 700 }); }
       labs.sort((a, b) => a.x - b.x);
       let edge = 0;
@@ -203,7 +212,7 @@ const TWShow = (ui) => {
       for (let i = labs.length - 1; i >= 0 && over > 0; i--) { labs[i].cx -= over; over = i ? labs[i - 1].cx + labs[i - 1].t.length * 3.8 + 10 - (labs[i].cx - labs[i].t.length * 3.8) : 0; }
       for (const l of labs) { const h = l.t.length * 4; txt(svg, l.t, Math.max(h, Math.min(W - h, l.cx)), 18, { a: "middle", size: 12, w: l.w || 600, fill: l.c }); }
     });
-    legendRow(host, [[`${o.sym}`, STOCK], [`Average of ${o.n}`, GROUP], ["Median", GROUP, true], ["Each company (point at one)", MUTED]]);
+    legendRow(host, [[`${o.sym}`, STOCK], [`${o.word === "median" ? "Median" : "Average"} of ${o.n}${o.left ? `, ${o.left} left out` : ""}`, GROUP], ...(num(o.median) ? [["Median", GROUP, true]] : []), ["Each company (point at one)", MUTED]]);
   }
 
   /* ================================ minis ================================ */
@@ -365,10 +374,14 @@ const TWShow = (ui) => {
     if (!data || !data.tide) return [];
     const t = data.tide, co = data.coincident || {}, s = data.spx, st = data.stress, out = [];
     const trd = data.trade && data.trade.spx && data.trade.spx.closes;
-    if (num(t.score)) out.push({ id: "tide", name: "Tide Score", value: `${signed(t.score, 1, "")} · ${t.bias.toLowerCase()}`, lean: t.score >= 15 ? 1 : t.score <= -15 ? -1 : 0, mini: mini("bars", { v: data.indicators.filter((i) => i.signal !== null && i.effectiveWeight > 0).map((i) => i.signal * i.effectiveWeight).sort((a, b) => b - a) }), foot: "No Tide Score level predicted returns reliably in the backtest. It sets bias, not timing.",
+    const cr = ui.callRun ? ui.callRun() : null;
+    out.push({ id: "call", name: "Your macro call", value: cr ? `${ui.CALLS[cr.v]}, reviewed ${cr.days === 0 ? "today" : cr.days + (cr.days === 1 ? " day ago" : " days ago")}${cr.days > 7 ? " (due)" : ""}` : "not recorded yet", lean: 0, mini: mini("pos", cr ? { p: { short: 0.12, neutral: 0.5, long: 0.88 }[cr.v] } : {}), foot: "Whichever way it leans, both longs and shorts are still looked for.",
+      draw: (h) => { scale(h, { aria: "Your macro call", min: -1, max: 1, fmt: () => "", zones: [{ to: -0.34, tone: "mid", label: "net short", tick: false }, { to: 0.34, tone: "mid", label: "neutral", tick: false }, { to: 1, tone: "mid", label: "net long" }], marks: cr ? [{ v: { short: -0.67, neutral: 0, long: 0.67 }[cr.v], label: ui.CALLS[cr.v], main: true }] : [] }); h.append(el("p", "meta", cr ? `Since ${cr.since}${cr.note ? ": " + cr.note : ""}.` : "Record it in Research, stage 3.")); } });
+    try { if (typeof MACRO !== "undefined") out.push(...MACRO.evidence(data)); } catch (e) { /* the checklist is not on the page */ }
+    if (num(t.score)) out.push({ id: "tide", name: "Tide Score", value: `${signed(t.score, 1, "")} · ${t.bias.toLowerCase()}`, lean: 0, mini: mini("bars", { v: data.indicators.filter((i) => i.signal !== null && i.effectiveWeight > 0).map((i) => i.signal * i.effectiveWeight).sort((a, b) => b - a) }), foot: "This dashboard’s own tally, shown for reference: no level of it predicted returns in the backtest, so it is never counted for or against. The bias is your own call.",
       draw: (h, ctx) => drawTide(h, data, (i) => ctx.open({ id: "ind", name: i.name, value: i.display, lean: i.signal, sub: true, draw: (q) => drawIndicator(q, i), foot: `As of ${i.asOf || "—"}` })) });
-    if (co.verdict && co.permitsSpark && co.housingStarts) out.push({ id: "confirm", name: "Confirmation", value: co.verdict, lean: { confirming: 1, contracting: -1, exhausting: -1 }[co.verdict] || 0, mini: mini("line", { v: (co.housingStarts.spark.values || []).slice(-18), c: GROUP }), draw: (h) => drawConfirm(h, data) });
-    if (s) out.push({ id: "spx", name: "S&P 500 trend", value: `${signed(s.sixMonthReturnPct, 1)} in 6 months · ${s.signalLabel.toLowerCase()}`, lean: s.signal || 0, mini: mini("line", { v: trd ? trd.slice(-127) : zip(s.spark).slice(-27).map((p) => p[1]) }), draw: (h) => drawSpx(h, data) });
+    if (co.verdict && co.permitsSpark && co.housingStarts) out.push({ id: "confirm", name: "Confirmation", value: co.verdict, lean: 0, foot: "This dashboard’s own comparison: context only.", mini: mini("line", { v: (co.housingStarts.spark.values || []).slice(-18), c: GROUP }), draw: (h) => drawConfirm(h, data) });
+    if (s) out.push({ id: "spx", name: "S&P 500 trend", value: `${signed(s.sixMonthReturnPct, 1)} in 6 months · ${s.signalLabel.toLowerCase()}`, lean: 0, foot: "This dashboard’s own trend rule: context only.", mini: mini("line", { v: trd ? trd.slice(-127) : zip(s.spark).slice(-27).map((p) => p[1]) }), draw: (h) => drawSpx(h, data) });
     if (t.divergence && t.divergence.type && num(t.score) && s) out.push({ id: "quad", name: "Market vs fundamentals", value: t.divergence.type === "none" ? "no strong signal" : t.divergence.type.replace(/_/g, " "), lean: 0, mini: mini("quad", { x: Math.max(-1, Math.min(1, t.score / 60)), y: s.signal || 0 }), draw: (h) => drawQuad(h, data) });
     if (st && num(st.pct)) out.push({ id: "stress", name: "Market stress", value: `${Math.floor(st.pct)} of 100`, lean: 0, mini: mini("pos", { p: st.pct / 100, q: 0.95, c: "var(--series-3)" }), foot: "Context only: it is not part of the Tide Score.", draw: (h) => drawStress(h, data) });
     return out;
@@ -389,14 +402,19 @@ const TWShow = (ui) => {
     const { e, o, s } = c, B = epsBars(e, o), n = Math.min(3, e.hist.length), arrows = [], eps$ = inCur(e.cur, epsUsd);
     // the base is the analysts' own figure, which can differ from the summed quarters by a cent or two
     for (let i = 1; i < B.length; i++) arrows.push({ to: i, g: i === n ? o.g1 : i === n + 1 ? o.g2 : TC.growth(B[i].v, B[i - 1].v), hl: (which === 1 && i === n) || (which === 2 && i === n + 1) || (which === 0 && (i === n || i === n + 1)) });
+    let guided = false;
+    for (const r of c.guideOld ? [] : c.guide || []) {
+      const b = r.metric === "eps" && r.unit === "per_share" && r.street && (r.year === 1 || r.year === 2) ? B[n + r.year - 1] : null;
+      if (b && b.kind === "est" && !b.guide) { b.guide = { low: r.low, high: r.high, text: guideText(r) }; guided = true; }
+    }
     host.append(part(`${c.tk} earnings per share, by fiscal year`));
     bars(host, { bars: B, arrows, fmt: eps$, h: 270, aria: `${c.tk} earnings per share: last three years, this year, and analyst estimates ahead` });
-    legendRow(host, [[e.src === "adjusted" ? "Reported (adjusted)" : "Reported (GAAP)", STOCK], ["Analyst average, with lowest to highest", "color-mix(in srgb, var(--series-1) 45%, transparent)"], ["Extended, not a forecast", STOCK, true]]);
+    legendRow(host, [[e.src === "adjusted" ? "Reported (adjusted)" : "Reported (GAAP)", STOCK], ["Analyst average, with lowest to highest", "color-mix(in srgb, var(--series-1) 45%, transparent)"], ...(guided ? [["The company’s own guidance", GUIDE]] : []), ["Extended, not a forecast", STOCK, true]]);
     if (which && s) {
       const key = "g" + which, st = s[key], own = o[key];
       host.append(part(which === 1 ? "This year’s growth against its group" : "Next year’s growth against its group"));
       const v = s.rows.map((r) => r[key]).filter(num).sort((a, b) => a - b), lo = Math.max(-100, Math.min(v[Math.floor(v.length * 0.05)] ?? -20, own, 0) - 8), hi = Math.min(160, Math.max(v[Math.ceil(v.length * 0.95) - 1] ?? 40, own, st.mean) + 8);
-      dots(host, { rows: s.rows, key, sym: c.tk, own, mean: st.mean, median: st.median, n: st.n, lo, hi, fmt: (q) => signed(q, 0), lab: g0, aria: `Growth of each company in ${s.label}` });
+      dots(host, { rows: s.rows, key, sym: c.tk, own, mean: st.mean, median: s.use === "median" ? null : st.median, n: st.n, word: s.word, left: s.left, lo, hi, fmt: (q) => signed(q, 0), lab: g0, aria: `Growth of each company in ${s.label}` });
       host.append(equation([{ v: g0(own), k: c.tk }, own > st.mean + TC.FLAT ? ">" : own < st.mean - TC.FLAT ? "<" : "≈", { v: g0(st.mean), k: s.label }, "→", result(c.marks ? c.marks["eg" + which] : "context", c.dir)]));
     }
     if (which !== 2 && e.quarters && e.quarters.length > 4) {
@@ -424,7 +442,7 @@ const TWShow = (ui) => {
       tops.forEach((p, k) => p[0] && p[1] && path(svg, p, k ? GROUP : STOCK, 2, { dash: "5 4" }));
       for (const p of tops.flat()) if (p) txt(svg, g0(p[2]), p[0], p[2] >= 0 ? p[1] - 6 : p[1] + 14, { a: "middle", size: 12.5, w: 700, fill: INK });
     });
-    legendRow(host, [[c.tk, STOCK], [`${s.label} average (${s.g1.n} companies over ${big(s.minCap)})`, GROUP]]);
+    legendRow(host, [[c.tk, STOCK], [`${yard(s)} (${s.g1.n} companies over ${big(s.minCap)})`, GROUP]]);
   }
 
   // a picture for each profile: [stock y1, y2, group y1, y2], loss-making in year one
@@ -454,16 +472,16 @@ const TWShow = (ui) => {
     if (p) {
       const [name, tier] = TC.PROFILES[d][p];
       host.append(equation([{ v: name, k: `${tier === "fits" ? "fits" : tier === "risky" ? "high risk" : "does not fit"} a ${d}`, tone: tier === "fits" ? "for" : tier === "risky" ? "context" : "against" }]));
-      if (c.profileMed && c.profileMed !== p) host.append(el("div", "meta", `Close call: against the median instead of the average it would be “${TC.PROFILES[d][c.profileMed][0].toLowerCase()}”.`));
+      if (c.s && c.s.use !== "median" && c.profileMed && c.profileMed !== p) host.append(el("div", "meta", `Close call: against the median instead of the average it would be “${TC.PROFILES[d][c.profileMed][0].toLowerCase()}”.`));
       if (c.o.flip1 || c.o.flip2 || c.o.small) host.append(el("div", "meta", "Earnings start from a very small or negative base here, so the percentages exaggerate."));
     }
     host.append(part(d === "long" ? "What to look for in a long, best first" : "What to look for in a short"));
     gallery(host, d, p, c.tk);
-    if (d === "short") host.append(el("div", "meta", "The first one often comes too late: by then the price has usually fallen already. 3 and 4 tend to come earlier."));
+    if (d === "short") host.append(el("div", "meta", "The first one often comes too late: by then the price has usually fallen already. 4 tends to come earlier."));
   }
   function drawSeq(host, c) {
     pairBars(host, c.o, c.s, c);
-    host.append(equation([{ v: g0(c.o.g1), k: "this year" }, "→", { v: g0(c.o.g2), k: "next year" }, "=", { v: c.o.g2 > c.o.g1 + TC.FLAT ? "speeding up" : c.o.g2 < c.o.g1 - TC.FLAT ? "slowing" : "steady", k: c.tk }, "→", result(c.marks ? c.marks.seq : "context", c.dir)]));
+    host.append(equation([{ v: g0(c.o.g1), k: "this year" }, "→", { v: g0(c.o.g2), k: "next year" }, "=", { v: c.o.g1 < 0 && c.o.g2 < 0 ? (c.o.g2 > c.o.g1 + TC.FLAT ? "shrinking by less" : c.o.g2 < c.o.g1 - TC.FLAT ? "shrinking faster" : "steady") : c.o.g2 > c.o.g1 + TC.FLAT ? "speeding up" : c.o.g2 < c.o.g1 - TC.FLAT ? "slowing" : "steady", k: c.tk }, "→", result(c.marks ? c.marks.seq : "context", c.dir)]));
   }
   function drawTail(host, c) {
     const s = c.s, r = s.rows.filter((q) => num(q.g1) && num(q.g2)).sort((a, b) => b.cap - a.cap).slice(0, 14), H = 34 + r.length * 24;
@@ -515,7 +533,7 @@ const TWShow = (ui) => {
         if (num(a)) { dot(svg, x(a), y, 8, STOCK, { ring: true }); txt(svg, x1(a), x(a) + (near ? (a > b ? 8 : -8) : 0), y - 12, { a: near ? (a > b ? "start" : "end") : "middle", size: 12.5, w: 700, fill: INK }); }
       });
     });
-    legendRow(host, [[c.tk, STOCK], [`${s.label} average (${s.pe1.n})`, GROUP]]);
+    legendRow(host, [[c.tk, STOCK], [`${yard(s)} (${s.pe1.n})`, GROUP]]);
     host.append(part("How each P/E is reached"), equation([{ v: usd(o.price, 2), k: "price" }, "÷", { v: eps$(o.e1), k: "this year’s EPS" }, "=", { v: x1(o.pe1), k: "this year" }]), equation([{ v: usd(o.price, 2), k: "price" }, "÷", { v: eps$(o.e2), k: "next year’s EPS" }, "=", { v: x1(o.pe2), k: "next year" }]));
     if (num(o.pe1) && num(o.e2) && o.e2 > 0) { const t = o.pe1 * o.e2; host.append(part("If the market keeps paying the same P/E"), equation([{ v: x1(o.pe1), k: "P/E" }, "×", { v: eps$(o.e2), k: "next year’s EPS" }, "=", { v: usd(t, 2), k: signed((t / o.price - 1) * 100, 0) + " from here", tone: "main" }])); }
   }
@@ -531,7 +549,7 @@ const TWShow = (ui) => {
         for (const [q, col, dy] of [[v, STOCK, 0], [g, GROUP, 20]]) { if (!num(q)) { txt(svg, "n/a", x(0) + 6, y + dy + 13); continue; } const a = Math.min(x(0), x(q)), w = Math.max(2, Math.abs(x(q) - x(0))); rect(svg, a, y + dy, w, 16, col); txt(svg, q.toFixed(2), q >= 0 ? x(q) + 5 : x(q) - 5, y + dy + 12, { a: q >= 0 ? "start" : "end", size: 11.5, w: 650, fill: INK }); }
       });
     });
-    legendRow(host, [[c.tk, STOCK], [`${s.label} average`, GROUP]]);
+    legendRow(host, [[c.tk, STOCK], [yard(s), GROUP]]);
   }
   function priceLine(host, items, aria) {
     const v = items.map((i) => i.v).filter(num), lo = Math.min(...v), hi = Math.max(...v), pad = (hi - lo || hi * 0.1) * 0.18;
@@ -545,12 +563,106 @@ const TWShow = (ui) => {
       for (const i of s) { dot(svg, i.x, y, i.now || i.main ? 8 : 5, i.now ? INK : i.main ? STOCK : MUTED, { ring: true }); const side = edge[0] + 6 <= i.x - i.w / 2 ? 0 : 1; const cx = Math.max(i.w / 2, Math.min(W - i.w / 2, i.x)); edge[side] = cx + i.w / 2; const base = side ? y + 24 : y - 28; txt(svg, usd(i.v, 2), cx, base, { a: "middle", size: 12.5, w: 700, fill: INK }); txt(svg, i.t, cx, base + 13, { a: "middle", size: 11, fill: INK2 }); }
     });
   }
+  /* ---- company guidance ---- */
+  const guideNum = (r) => (v) => (r.unit === "per_share" ? (r.cur === "USD" ? epsUsd(v) : v.toFixed(2) + " " + r.cur) : r.unit === "millions" ? (r.cur === "USD" ? big3Usd(v * 1e6) : big3Usd(v * 1e6).replace("$", "") + " " + r.cur) : signed(v, Math.abs(v) < 10 && v % 1 ? 1 : 0));
+  /** "$14.90 to $15.10", "about $15.00", "at least $9.50" */
+  function guideText(r, lo = r.low, hi = r.high) {
+    let f = guideNum(r);
+    // a narrow range must not print the same figure twice
+    if (num(lo) && num(hi) && lo !== hi && f(lo) === f(hi)) f = r.unit === "millions" ? (v) => (r.cur === "USD" ? "$" : "") + (Math.abs(v) >= 1000 ? (v / 1000).toFixed(3) + "B" : v.toFixed(1) + "M") + (r.cur === "USD" ? "" : " " + r.cur) : r.unit === "pct_growth" ? (v) => signed(v, 1) : (v) => (r.cur === "USD" ? "$" : "") + v.toFixed(3) + (r.cur === "USD" ? "" : " " + r.cur);
+    return num(lo) && num(hi) ? (lo === hi ? "about " + f(lo) : `${f(lo)} to ${f(hi)}`) : num(lo) ? "at least " + f(lo) : num(hi) ? "at most " + f(hi) : "n/a";
+  }
+  // "adjusted" means different things: for revenue it is organic or currency-neutral growth
+  const guideBasis = (r) => (r.basis === "gaap" ? "as reported" : r.basis === "adjusted" ? (r.metric === "revenue" ? "organic or currency-neutral" : "adjusted") : "");
+  const guideWhat = (r) => `${r.metric === "eps" ? "EPS" : "revenue"}${r.unit === "pct_growth" ? " growth" : ""}, ${r.period || (r.horizon === "year" ? "the year" : "the quarter")}`;
+  /** The one-line reading: the figure, what it is, its basis, and whether it moved (a first figure for a period is not news). */
+  const guideHead = (r) => `${guideText(r)} ${guideWhat(r)}${guideBasis(r) ? " (" + guideBasis(r) + ")" : ""}${["raised", "lowered", "reaffirmed", "narrowed"].includes(r.action) ? " · " + r.action : ""}`;
+  const WHY = { past: "that period has since been reported", quarter: "analysts’ figures here do not cover that quarter", year: "a year analysts’ figures here do not cover", growth: "analysts’ figures here give no growth rate for a quarter’s EPS",
+    gaap: "analysts’ figures are adjusted, and this one is as reported", basis: "the release does not say which basis this is on, and it is far from analysts’ figure", organic: "it is organic or currency-neutral growth, and analysts’ figures are as reported",
+    variant: "another version of a figure already compared above", currency: "a different currency from the estimates", base: "last year’s figure is not in yet", estimate: "no analyst figure to set beside it" };
+
+  /** One guidance item as a strip: the company's range, what it said before, and analysts. */
+  function guideStrip(host, r) {
+    const f = guideNum(r), st = r.street, had = num(r.prevLow) || num(r.prevHigh);
+    const vals = [r.low, r.high, r.prevLow, r.prevHigh, st && st.avg, st && st.low, st && st.high].filter(num), lo0 = Math.min(...vals), hi0 = Math.max(...vals);
+    const span = hi0 - lo0 || Math.abs(hi0) * 0.1 || 1, lo = lo0 - span * 0.22, hi = hi0 + span * 0.22;
+    const lanes = [["Company", "now"], ...(had ? [["Before", "prev"]] : []), ...(st ? [["Analysts", "st"]] : [])], H = 30 + lanes.length * 34;
+    art(host, H, `${guideWhat(r)}: company guidance ${guideText(r)}${st ? ", analysts average " + f(st.avg) : ""}`, (svg, W) => {
+      const L = 74, Rt = 14, x = (v) => L + (v - lo) / (hi - lo) * (W - L - Rt);
+      const bar = (a, b, y, col, o = {}) => {
+        const open = !num(a) || !num(b), xa = num(a) ? x(a) : L, xb = num(b) ? x(b) : W - Rt;
+        if (num(a) && num(b) && a === b) { dot(svg, xa, y + 8, 6, col, { ring: true, ...o }); return [xa, xa]; }
+        rect(svg, xa, y, Math.max(3, xb - xa), 16, col, { r: 3, ...o });
+        if (open) { const tipX = num(a) ? W - Rt : L, s = num(a) ? 1 : -1, hd = svgEl("path", { d: `M${tipX - s * 2},${y - 3}L${tipX + s * 9},${y + 8}L${tipX - s * 2},${y + 19}Z` }); hd.style.fill = col; if (o.op) hd.style.fillOpacity = o.op; svg.append(hd); }
+        return [xa, xb];
+      };
+      const ends = (a, b, xa, xb, y, w) => {
+        if (num(a) && num(b) && a === b) { txt(svg, f(a), xa, y - 4, { a: "middle", size: 11.5, w, fill: INK }); return; }
+        const close = xb - xa < 96;
+        if (num(a)) txt(svg, f(a), close ? xa - 5 : xa, close ? y + 12 : y - 4, { a: close ? "end" : "start", size: 11.5, w, fill: INK });
+        if (num(b)) txt(svg, f(b), close ? xb + 5 : xb, close ? y + 12 : y - 4, { a: close ? "start" : "end", size: 11.5, w, fill: INK });
+      };
+      lanes.forEach(([name, kind], i) => {
+        const y = 22 + i * 34;
+        txt(svg, name, L - 12, y + 12, { a: "end", size: 12, fill: INK2 });
+        line(svg, L, y + 8, W - Rt, y + 8, { c: "var(--grid)" });
+        if (kind === "now") { const [xa, xb] = bar(r.low, r.high, y, GUIDE); ends(r.low, r.high, xa, xb, y, 700); }
+        if (kind === "prev") { const [xa, xb] = bar(r.prevLow, r.prevHigh, y, GUIDE, { op: ".3" }); ends(r.prevLow, r.prevHigh, xa, xb, y, 500); }
+        if (kind === "st") {
+          if (num(st.low) && num(st.high)) { line(svg, x(st.low), y + 8, x(st.high), y + 8, { c: STOCK, w: 3 }); for (const e of [st.low, st.high]) line(svg, x(e), y + 2, x(e), y + 14, { c: STOCK, w: 2 }); }
+          dot(svg, x(st.avg), y + 8, 6, STOCK, { ring: true });
+          txt(svg, "average " + f(st.avg), x(st.avg), y - 4, { a: x(st.avg) > W - 90 ? "end" : x(st.avg) < L + 60 ? "start" : "middle", size: 11.5, w: 650, fill: INK });
+        }
+      });
+    });
+  }
+  function drawGuidance(host, c) {
+    const gd = c.f.guidance, rows = c.guide || [];
+    if (!rows.length) host.append(part("This program found no EPS or revenue forecast it could read with confidence"), el("p", "meta", "One may still be in the release: open the filing below. The outlook may also be on the earnings call or in the slides, which are not read here."));
+    if (rows.length && c.guideOld) host.append(el("p", "meta", "This is from an old release, or the periods it covers have ended. A newer release has not been read yet."));
+    for (const r of rows.slice(0, 6)) {
+      const what = guideWhat(r), head = part(`${what[0].toUpperCase() + what.slice(1)}${guideBasis(r) ? " (" + guideBasis(r) + ")" : ""}`);
+      if (["raised", "lowered", "reaffirmed", "narrowed"].includes(r.action)) head.append(document.createTextNode(" "), el("span", "sw-tag", r.action));
+      host.append(head);
+      guideStrip(host, r);
+      // shown to enough places that the sum on screen adds up
+      // per-share figures get a third or fourth decimal when two decimals would hide the gap being shown
+      const places = (a, b, gap) => [2, 3, 4].find((d) => Math.abs((+a.toFixed(d) / +b.toFixed(d) - 1) * 100 - gap) < 0.06) || 4;
+      const dps = r.unit === "per_share" && r.street && num(r.gap) && r.street.avg > 0 ? places(r.mid, r.street.avg, r.gap) : 2;
+      const fine = r.unit === "pct_growth" ? (v) => signed(v, 1) : r.unit === "millions" ? (v) => (r.cur === "USD" ? "$" : "") + (Math.abs(v) >= 1000 ? (v / 1000).toFixed(3) + "B" : v.toFixed(1) + "M") + (r.cur === "USD" ? "" : " " + r.cur) : (v) => (r.cur === "USD" ? "$" : "") + v.toFixed(dps) + (r.cur === "USD" ? "" : " " + r.cur);
+      if (r.street && num(r.gap)) {
+        const floor = r.form === "floor", cap = r.form === "ceiling";
+        const mid = { v: fine(r.mid), k: floor ? "the least the company expects" : cap ? "the most the company expects" : num(r.low) && num(r.high) && r.low !== r.high ? "middle of the company’s range" : "the company’s figure" }, avg = { v: fine(r.street.avg), k: "analysts’ average" };
+        const flat = Math.abs(r.gap) < 0.05, gapTxt = flat ? (r.unit === "pct_growth" ? "0.0 pts" : "0.0%") : r.unit === "pct_growth" ? signed(r.gap, 1).replace("%", " pts") : signed(r.gap, 1);
+        const verdict = flat ? "the same" : floor ? (r.gap > 0 ? "its floor is above analysts" : "analysts are above its floor") : cap ? (r.gap > 0 ? "analysts are under its ceiling" : "its ceiling is below analysts") : r.gap > 0 ? "company above analysts" : "company below analysts";
+        host.append(equation([mid, r.unit === "pct_growth" ? "−" : "vs", avg, "=", { v: gapTxt, k: verdict, tone: "main" }]));
+      }
+      else if (WHY[r.why]) host.append(el("p", "meta", "Not set beside analysts: " + WHY[r.why] + "."));
+    }
+    const p = c.guideOld ? null : TC.guidancePrice(rows.find((r) => r.metric === "eps" && r.year === 1 && r.street), c.o);
+    if (p && (!c.e.cur || c.e.cur === "USD")) {
+      host.append(part("If the company is right and today’s PEG holds"));
+      host.append(equation([{ v: p.peg.toFixed(2), k: "PEG today" }, "×", { v: p.g.toFixed(1), k: "growth % to its forecast" }, "×", { v: eps$(p.eps), k: "its EPS forecast" }, "=", { v: usd(p.price, 2), k: `price ${signed((p.price / c.k.spot - 1) * 100, 0)}`, tone: "main" }]));
+    }
+    if (gd && (gd.url || gd.filed)) {
+      const src = el("p", "meta", "Source: the company’s earnings release" + (gd.filed ? ", filed " + gd.filed : "") + ". ");
+      if (gd.url) { const a = el("a", null, "Open the filing at the SEC"); a.href = gd.url; a.target = "_blank"; a.rel = "noopener noreferrer"; src.append(a); }
+      host.append(src);
+    }
+    for (const q of [...new Set(rows.slice(0, 4).map((r) => r.sentence).filter(Boolean))].slice(0, 3)) host.append(el("p", "sw-quote", "“" + q + "”"));
+  }
+
   function drawPegTarget(host, c) {
-    const st = c.stock;
-    host.append(equation([{ v: String(st.pegBaseline), k: "PEG baseline (yours)" }, "×", { v: num(st.growthDefaultPct) ? st.growthDefaultPct.toFixed(1) : "n/a", k: "growth %" }, "×", { v: eps$(st.forwardEps), k: "next year’s EPS" }, "=", { v: usd(st.impliedTarget, 2), k: "PEG target", tone: "main" }]));
-    priceLine(host, [{ v: st.price, t: "price", now: true }, { v: st.impliedTarget, t: `PEG target ${signed(st.impliedUpsidePct, 0)}`, main: true }], "Price against the PEG target");
-    const cand = [["Reported growth", st.growthReportedPct], ["Implied by estimates", st.growthEpsImpliedPct]].filter((x) => num(x[1]));
-    if (cand.length) { host.append(part("Growth used: the lower of these, at most 40%")); bars(host, { h: 150, bars: [...cand.map(([t, v]) => ({ label: t, v, dim: v !== Math.min(...cand.map((q) => q[1])), what: t })), { label: "Used", v: st.growthDefaultPct, what: "Used" }], fmt: (v) => signed(v, 0), aria: "Growth candidates" }); }
+    const { o, k } = c, at = (peg) => TC.pegPrice(o, peg);
+    host.append(part("If the market pays a PEG of 1 for next year’s growth"));
+    host.append(equation([{ v: "1", k: "PEG" }, "×", { v: o.g2.toFixed(1), k: "growth %, next year" }, "×", { v: eps$(o.e2), k: "EPS, next year" }, "=", { v: usd(c.pegP, 2), k: "price", tone: "main" }]));
+    const marks = [{ v: k.spot, t: "price now", now: true }, { v: c.pegP, t: `PEG of 1 ${signed((c.pegP / k.spot - 1) * 100, 0)}`, main: true }];
+    const own = TC.pegUsable(o) ? at(o.peg1) : null;
+    priceLine(host, marks, "Price now against the price at a PEG of 1");
+    if (num(own)) {
+      host.append(part("If it keeps today’s PEG instead"));
+      host.append(equation([{ v: o.peg1.toFixed(2), k: "PEG today" }, "×", { v: o.g2.toFixed(1), k: "growth %, next year" }, "×", { v: eps$(o.e2), k: "EPS, next year" }, "=", { v: usd(own, 2), k: `price ${signed((own / k.spot - 1) * 100, 0)}`, tone: "main" }]));
+    } else if (num(o.peg1) && o.peg1 > 0) host.append(el("p", "meta", `Today’s PEG of ${o.peg1.toFixed(2)} rests on growth of only ${g0(o.g1)}, too little for it to be carried into a price (this dashboard’s own line: ${TC.PEG_MIN_GROWTH}%).`));
   }
   function drawStreet(host, c) {
     const g = c.f.target || {}, k = c.k, pts = k.days.map((d, i) => [d, k.m.closes[i]]).filter((p) => num(p[1])).slice(-252);
@@ -592,14 +704,29 @@ const TWShow = (ui) => {
     if (has(s.currentRatio)) { const mx = Math.max(3, Math.min(6, s.currentRatio * 1.15)); host.append(part("Current ratio: short-term assets ÷ short-term bills")); scale(host, { aria: "Current ratio", min: 0, max: mx, fmt: (v) => String(v), zones: [{ to: 1, tone: "bad", label: "thin" }, { to: 1.5, tone: "warn" }, { to: mx, tone: "good", label: "comfortable" }], marks: [{ v: s.currentRatio, label: s.currentRatio.toFixed(2), main: true }] }); }
   }
   function drawTrap(host, c) {
-    const s = c.stock;
-    host.append(part("Cheap: at least 30% under its sector’s P/E (your watchlist)"));
-    scale(host, { aria: "Discount to sector", min: -80, max: 80, fmt: (v) => signed(v, 0), zones: [{ to: -30, tone: "bad", label: "cheap" }, { to: 80, tone: "mid" }], marks: [{ v: s.fwdPeVsSectorPct, label: signed(s.fwdPeVsSectorPct, 0), main: true }] });
-    host.append(part("And a balance-sheet flag"), equation((s.balanceSheetFlags || []).length ? s.balanceSheetFlags.map((f) => ({ v: "✗", k: f, tone: "against" })) : [{ v: "✓", k: "no flags", tone: "for" }]));
+    const { o } = c;
+    host.append(part("Earnings fall this year, and a recovery is forecast for next"));
+    host.append(equation([{ v: g0(o.g1), k: "growth this year", tone: "against" }, "→", { v: g0(o.g2), k: "forecast for next year", tone: o.g2 > 0 ? "for" : "" }]));
+    host.append(part("In a stock that has already halved"));
+    drawSlide(host, c);
+  }
+  /** The fiscal year in progress as twelve months, with what has gone and the quarters reported. */
+  function drawYear(host, c) {
+    const fy = c.fy, e = c.e, end = shift(e.fye, 1), done = e.soFar ? e.soFar.n : 0;
+    host.append(part(`Fiscal year to ${mon(end)}`));
+    art(host, 84, `${fy.months} of 12 months of the fiscal year have gone`, (svg, W) => {
+      const L = 8, Rt = 8, w = (W - L - Rt) / 12, y = 26, h = 20;
+      for (let i = 0; i < 12; i++) rect(svg, L + i * w + 1, y, w - 2, h, i < fy.months ? STOCK : MUTED, { op: i < fy.months ? ".85" : ".2", r: 2 });
+      for (let q = 1; q <= 4; q++) { const x = L + q * 3 * w; txt(svg, `Q${q}${q <= done ? " reported" : ""}`, x - 1.5 * w, y + h + 16, { a: "middle", size: 11, w: q <= done ? 650 : 400, fill: q <= done ? INK : INK2 }); if (q < 4) line(svg, x, y - 4, x, y + h + 4, { c: "var(--baseline)", w: 1.5 }); }
+      const x = L + Math.min(12, fy.frac * 12) * w;
+      line(svg, x, y - 8, x, y + h + 2, { c: INK, w: 2 });
+      txt(svg, fy.ended ? "year ended" : "today", Math.max(L + 24, Math.min(W - Rt - 28, x)), y - 12, { a: "middle", size: 11.5, w: 700, fill: INK });
+    });
+    host.append(equation([{ v: g0(c.o.g1), k: fy.ended ? "this year, all but reported" : `this year, ${fy.months} of 12 months gone` }, "→", { v: g0(c.o.g2), k: "next year, all still ahead", tone: "main" }]));
   }
   function drawCap(host, c) {
     const L = c.dir !== "short";
-    scale(host, { aria: "Company size", log: true, min: 0.3e9, max: 6e12, fmt: big, zones: [{ to: 1e9, tone: "mid", label: "micro" }, { to: 3e9, tone: "mid", label: "small" }, { to: 10e9, tone: c.dir && L ? "good" : "mid", label: "mid" }, { to: 20e9, tone: "mid" }, { to: 40e9, tone: c.dir && !L ? "good" : "mid", label: "large" }, { to: 6e12, tone: c.dir && !L ? "good" : "mid", label: "mega" }], marks: [{ v: c.f.mcap, label: `${c.tk} ${big(c.f.mcap)}`, main: true }] });
+    scale(host, { aria: "Company size", log: true, min: 0.3e9, max: 6e12, fmt: big, zones: [{ to: 1e9, tone: "mid", label: "micro" }, { to: 3e9, tone: "mid", label: "small" }, { to: 10e9, tone: c.dir && L ? "good" : "mid", label: "mid" }, { to: 20e9, tone: "mid", label: "large" }, { to: 40e9, tone: c.dir && !L ? "good" : "mid", label: "large" }, { to: 6e12, tone: c.dir && !L ? "good" : "mid", label: "mega" }], marks: [{ v: c.f.mcap, label: `${c.tk} ${big(c.f.mcap)}`, main: true }] });
     host.append(equation([{ v: big(c.f.mcap), k: c.tk }, "vs", { v: L ? "$3B to $10B" : "$20B or more", k: L ? "room to double, proven business" : "hard to be taken over" }, "→", result(c.marks ? c.marks.cap : "context", c.dir)]));
   }
   function weeklyPts(c) { const w = c.f.weekly; return w ? w.v.map((v, i) => [TC.addDays(w.start, i * 7), v]) : []; }
@@ -635,11 +762,24 @@ const TWShow = (ui) => {
   /* ================================ micro rows ================================ */
 
   /** Everything the micro evidence needs about one stock, or null when there is no fundamentals block. */
+  // a group's averages are worked out once per download, however many companies are compared with it
+  const groupStats = new WeakMap();
+  /** The yardstick by name: average or median, and how many companies were left out of it by choice. */
+  const yard = (s) => `${s.label} ${s.word || "average"}${s.left ? `, ${s.left} left out (your choice)` : ""}`;
+  const statsOf = (g) => { if (!g || typeof g !== "object") return TC.peerStats(g); if (!groupStats.has(g)) groupStats.set(g, TC.peerStats(g)); return groupStats.get(g); };
   function context(tk, dir, k, stock, group, by) {
     const f = k && k.m ? k.m.fund : null;
     if (!f || f.equity === false) return null;
-    const o = TC.ownNumbers(f.eps, k.spot, !f.eps || !f.eps.cur || f.eps.cur === "USD"), s = TC.peerStats(group), w = f.weekly ? f.weekly.v : null;
+    const o = TC.ownNumbers(f.eps, k.spot, !f.eps || !f.eps.cur || f.eps.cur === "USD"), s = statsOf(group), w = f.weekly ? f.weekly.v : null;
     const c = { tk, dir, k, stock, f, e: f.eps, o, s, by, slide: w ? TC.slide(w, k.spot, k.m.sma200) : null };
+    const usd = !f.eps || !f.eps.cur || f.eps.cur === "USD";
+    c.pegP = o && usd ? TC.pegPrice(o) : null;                                  // next year's price at a PEG of 1
+    c.peRel = o && s && num(o.pe1) && num(s.pe1.mean) && s.pe1.mean > 0 ? (o.pe1 / s.pe1.mean - 1) * 100 : null;
+    c.flags = stock && Array.isArray(stock.balanceSheetFlags) ? stock.balanceSheetFlags : [];
+    c.hold = usd ? TC.holdPrice(o) : null;
+    c.fy = f.eps ? TC.yearProgress(f.eps.fye, k.today) : null;
+    c.guide = TC.guidanceRows(f);
+    c.guideOld = TC.guidanceStale(f, k.today);
     const t2 = f.eps && f.eps.trend ? f.eps.trend.fy2 : null;
     c.estChange = t2 && t2[0] ? (t2[4] / t2[0] - 1) * 100 * Math.sign(t2[0]) : null;
     // growth has no meaning from a base of exactly zero, so such a company has no profile
@@ -650,6 +790,13 @@ const TWShow = (ui) => {
       c.profile = r.profile;
       c.marks = r.marks;
       c.profileMed = (d === "long" ? TC.longProfile(o, flat("median")) : TC.shortProfile(o, flat("median"))) || r.profile;
+      // a turnaround and a value trap are the same numbers: earnings down now with a recovery forecast.
+      // Far down its slide, the question is whether next year's number is real.
+      const lp = TC.longProfile(o, flat("mean")), sp = TC.shortProfile(o, flat("mean"));
+      c.turn = (lp === 8 || lp === 9 || sp === 5 || sp === 8) && o.g1 < -TC.FLAT && o.g2 > 0;      // a real fall, with a recovery actually forecast
+      c.trap = c.turn && !!c.slide && c.slide.stage === "late";
+      c.weak = d === "long" && TC.PROFILES.long[lp][1] === "fits" && TC.weakGrowth(o, flat("mean"));
+      c.own = r.profile > 10;                                                                        // outside the ten usual profiles
     } else if (o) c.marks = TC.setupMarks(dir || "long", o, {}, { cap: f.mcap, estChange: c.estChange, days: f.short ? f.short.days : null, slide: c.slide }).marks;
     return c;
   }
@@ -661,28 +808,38 @@ const TWShow = (ui) => {
     const G = "Earnings growth against its group", V = "Valuation", Z = "Size and positioning", H = "Company";
     const mean = (q) => (s && s[q] ? s[q].mean : null);
     if (c.ready) {
-      add(G, "profile", "Growth profile", TC.PROFILES[dir || "long"][c.profile][0] + (c.profileMed !== c.profile ? " (close call)" : ""), m.profile, mini("bars", { v: [o.g1, mean("g1"), o.g2, mean("g2")], c: [STOCK, GROUP, STOCK, GROUP] }), (h) => drawProfile(h, c), `Growth is measured from the last reported fiscal year. Group: ${s.label}, companies over ${big(s.minCap)}; one company counts for at most ±${TC.CAP_GROWTH}% in an average.`);
-      add(G, "eg1", "Earnings growth, this year", `${g0(o.g1)} vs ${g0(mean("g1"))}${o.small || o.flip1 ? " (tiny base)" : ""}`, m.eg1, mini("bars", { v: [...e.hist.slice(-3).map((x) => x.v), o.e1, o.e2], c: Array(5).fill(STOCK), est: [0, 0, 0, 1, 1].slice(-(Math.min(3, e.hist.length) + 2)) }), (h) => drawEps(h, c, 1), "Estimates are analyst averages; company guidance is not available as free data.");
-      add(G, "eg2", "Earnings growth, next year", `${g0(o.g2)} vs ${g0(mean("g2"))}`, m.eg2, mini("bars", { v: [o.g2, mean("g2")], c: [STOCK, GROUP] }), (h) => drawEps(h, c, 2), "Estimates are analyst averages; company guidance is not available as free data.");
+      add(G, "profile", "Growth profile", TC.PROFILES[dir || "long"][c.profile][0] + (c.weak ? " (a weak group, or little growth of its own)" : c.own ? " (not one of the ten usual profiles)" : c.profileMed !== c.profile ? " (close call)" : ""), m.profile, mini("bars", { v: [o.g1, mean("g1"), o.g2, mean("g2")], c: [STOCK, GROUP, STOCK, GROUP] }), (h) => drawProfile(h, c), `Growth is measured from the last reported fiscal year. Compared with: ${yard(s)}, companies over ${big(s.minCap)}.${s.use === "median" ? "" : ` One company counts for at most ±${TC.CAP_GROWTH}% in an average.`}`);
+      add(G, "eg1", "Earnings growth, this year", `${g0(o.g1)} vs ${g0(mean("g1"))}${o.flip1 || Math.abs(o.e0) < 0.25 || Math.abs(o.e1) < 0.25 ? " (tiny base)" : Math.abs(o.g1) > 150 ? " (a very large figure)" : ""}`, m.eg1, mini("bars", { v: [...e.hist.slice(-3).map((x) => x.v), o.e1, o.e2], c: Array(5).fill(STOCK), est: [0, 0, 0, 1, 1].slice(-(Math.min(3, e.hist.length) + 2)) }), (h) => drawEps(h, c, 1), "Estimates are analyst averages.");
+      add(G, "eg2", "Earnings growth, next year", `${g0(o.g2)} vs ${g0(mean("g2"))}`, m.eg2, mini("bars", { v: [o.g2, mean("g2")], c: [STOCK, GROUP] }), (h) => drawEps(h, c, 2), "Estimates are analyst averages.");
       add(G, "seq", "Speeding up or slowing", `${g0(o.g1)} → ${g0(o.g2)}`, m.seq, mini("bars", { v: [o.g1, o.g2], c: [STOCK, STOCK] }), (h) => drawSeq(h, c));
       add(G, "tail", "Its group’s direction", `${g0(mean("g1"))} → ${g0(mean("g2"))}`, m.tail, mini("bars", { v: [mean("g1"), mean("g2")], c: [GROUP, GROUP] }), (h) => drawTail(h, c));
     } else if (e && o) add(G, "eg1", "Earnings growth, this year", g0(o.g1), "context", mini("bars", { v: e.hist.slice(-3).map((x) => x.v).concat([o.e1, o.e2]) }), (h) => drawEps(h, c, 0));
+    const gd = f.guidance, gh = c.guide[0], CG = "What the company itself forecasts";
+    if (gh && c.guideOld) add(CG, "guide", "Company guidance", `last on file is from ${gd.filed || "an old release"}`, "context", mini("pos", {}), (h) => drawGuidance(h, c), "The release this was read from is old, or the periods it covers have ended. A newer release has not been read yet.");
+    else if (gh) add(CG, "guide", "Company guidance", guideHead(gh), "context",
+      mini("bars", { v: c.guide.slice(0, 4).map((r) => (num(r.gap) ? r.gap : 0)), c: c.guide.slice(0, 4).map(() => GUIDE) }), (h) => drawGuidance(h, c), `Read by a program from the company’s earnings release${gd.filed ? " filed " + gd.filed : ""}. It can miss or misread a figure: check the release before relying on it.`);
+    else if (gd && gd.status === "none_found") add(CG, "guide", "Company guidance", "none found in its latest release", "context", mini("pos", {}), (h) => drawGuidance(h, c), "This program found no EPS or revenue forecast it could read with confidence. One may still be in the release, or on the earnings call or slides, which it does not read.");
+    if (c.fy && c.ready) add(G, "fy", "This fiscal year so far", c.fy.ended ? "ended, report awaited" : `${c.fy.months} of 12 months gone`, "context", mini("pos", { p: c.fy.frac }), (h) => drawYear(h, c), "With little of the year left, this year is mostly known and next year’s numbers carry more of the weight.");
     if (e && num(c.estChange)) add(G, "est", "Analysts’ next-year estimate, 90 days", signed(c.estChange, 1), m ? m.est : "context", mini("line", { v: e.trend.fy2 }), (h) => drawEst(h, c));
-    if (c.ready && num(o.pe1) && num(o.pe2) && num(mean("pe1")) && num(mean("pe2"))) add(V, "pe", "P/E against its group", `${x1(o.pe1)} → ${x1(o.pe2)} vs ${x1(mean("pe1"))} → ${x1(mean("pe2"))}`, m.pe, mini("bars", { v: [o.pe1, mean("pe1"), o.pe2, mean("pe2")], c: [STOCK, GROUP, STOCK, GROUP] }), (h) => drawPe(h, c), dir === "short" ? "A short looks for a discount to the group that deepens as earnings fall (a rising P/E)." : "A long looks for a premium to the group in both years, with P/E falling as earnings grow.");
+    if (c.ready && num(o.pe1) && num(o.pe2) && num(mean("pe1")) && num(mean("pe2"))) add(V, "pe", "P/E against its group", `${x1(o.pe1)} → ${x1(o.pe2)} vs ${x1(mean("pe1"))} → ${x1(mean("pe2"))}`, m.pe, mini("bars", { v: [o.pe1, mean("pe1"), o.pe2, mean("pe2")], c: [STOCK, GROUP, STOCK, GROUP] }), (h) => drawPe(h, c), dir === "short" ? "A short looks for a discount to the group in both years, with its own P/E rising as earnings fall." : "A long looks for a premium to the group in both years, with P/E falling as earnings grow.");
     if (c.ready && (num(o.peg1) || num(o.peg2))) add(V, "peg", "PEG ratio", `${num(o.peg1) ? o.peg1.toFixed(2) : "n/a"} → ${num(o.peg2) ? o.peg2.toFixed(2) : "n/a"}`, m.peg, mini("bars", { v: [o.peg1, o.peg2], c: [STOCK, STOCK] }), (h) => drawPeg(h, c), dir === "short" ? "A PEG that turns negative confirms that growth does." : "Above 1 in both years says the market pays up for this growth. A minor check.");
-    if (st && num(st.impliedUpsidePct) && num(st.impliedTarget) && (!e || !e.cur || e.cur === "USD")) add(V, "pegt", "PEG target price", `${usd(st.impliedTarget, 0)} (${g0(st.impliedUpsidePct)})`, lean(st.impliedUpsidePct > 5 ? 1 : st.impliedUpsidePct < -5 ? -1 : 0, dir), mini("pos", { p: 0.5 + Math.max(-0.5, Math.min(0.5, st.impliedUpsidePct / 120)), q: 0.5 }), (h) => drawPegTarget(h, c), (st.pegNotes || [])[0]);
-    if (f.target && num(f.target.mean)) { const gap = (f.target.mean / k.spot - 1) * 100; add(V, "street", "Analyst target", `${usd(f.target.mean, 0)} (${g0(gap)})`, lean(gap > 5 ? 1 : gap < -5 ? -1 : 0, dir), mini("pos", { p: 0.5 + Math.max(-0.5, Math.min(0.5, gap / 80)), q: 0.5 }), (h) => drawStreet(h, c)); }
+    if (num(c.pegP)) {
+      const up = (c.pegP / k.spot - 1) * 100, rebound = num(o.g1) && o.g1 < 0;      // growth after a fall is a recovery, not a rate to pay for
+      add(V, "pegt", "Price at a PEG of 1, next year", `${usd(c.pegP, 0)} (${g0(up)})`, "context", mini("pos", { p: 0.5 + Math.max(-0.5, Math.min(0.5, up / 120)), q: 0.5 }), (h) => drawPegTarget(h, c),
+        o.small ? "Tiny earnings make the growth percentage huge, so this price means little here." : rebound ? "Next year’s growth is a rebound from this year’s fall, so one times that growth says little." : "What the price would be if the market paid one times next year’s growth. A what-if, never evidence for or against: a PEG is not cheap or dear by itself.");
+    }
+    if (f.target && num(f.target.mean)) { const gap = (f.target.mean / k.spot - 1) * 100; add(V, "street", "Analyst target", `${usd(f.target.mean, 0)} (${g0(gap)})`, "context", mini("pos", { p: 0.5 + Math.max(-0.5, Math.min(0.5, gap / 80)), q: 0.5 }), (h) => drawStreet(h, c)); }
     if (num(f.mcap)) add(Z, "cap", "Company size", big(f.mcap), m ? m.cap : "context", mini("pos", { p: (Math.log(f.mcap) - Math.log(0.3e9)) / (Math.log(6e12) - Math.log(0.3e9)), zone: dir === "short" ? [0.42, 1] : [0.23, 0.35] }), (h) => drawCap(h, c));
     if (dir === "short" && c.slide) add(Z, "slide", "How far it has fallen", `${g0(c.slide.drop)} from its 3-year high`, m ? m.slide : "context", mini("line", { v: f.weekly.v.slice(-156) }), (h) => drawSlide(h, c), "The aim is the middle of a slide: after it breaks down, before half is gone. A rough guide from price alone.");
     if (f.short && num(f.short.days)) add(Z, "cover", "Days for shorts to buy back", `${f.short.days.toFixed(1)} days`, m ? m.cover : "context", mini("pos", { p: f.short.days / 45, q: 15 / 45 }), (h) => drawCover(h, c));
-    if (dir === "short") { const y = f.div && num(f.div.rate) ? f.div.rate / k.spot * 100 : 0; add(Z, "div", "Dividend you would owe", y ? pct(y, 1) + " a year" + (k.m.exDiv && c.by && k.m.exDiv <= c.by ? ", due in this trade" : "") : "none", "context", mini("bars", { v: ((f.div && f.div.recent) || []).slice(-6).map((x) => x[1]), c: Array(6).fill(STOCK) }), (h) => drawDiv(h, c)); }
+    if (dir === "short") { const dv = TC.dividendState(k.m, c.by || TC.addDays(k.today, 60), k.today), y = f.div && num(f.div.rate) ? f.div.rate / k.spot * 100 : 0; add(Z, "div", "Dividend you would owe", dv.state === "none" ? "none" : `${y ? pct(y, 1) + " a year, " : ""}${dv.state === "due" ? "due in this trade" : dv.why}`, "context", mini("bars", { v: ((f.div && f.div.recent) || []).slice(-6).map((x) => x[1]), c: Array(6).fill(STOCK) }), (h) => drawDiv(h, c)); }
     const q = f.quarterly || [], last = q[q.length - 1], yr = last ? q.find((x) => Math.abs(TC.days(x[0], last[0]) - 365) < 25) : null;
     const rg = last && yr ? (last[1] / yr[1] - 1) * 100 : st ? st.revenueGrowthPct : null;
-    if (num(rg)) add(H, "sales", "Revenue growth", signed(rg, 1), lean(rg > 2 ? 1 : rg < -2 ? -1 : 0, dir), mini("bars", { v: q.map((x) => x[1]), c: q.map(() => STOCK) }), (h) => drawSales(h, c));
+    if (num(rg)) add(H, "sales", "Revenue growth", signed(rg, 1), "context", mini("bars", { v: q.map((x) => x[1]), c: q.map(() => STOCK) }), (h) => drawSales(h, c), "Already reported, so it fills in the picture; it is not a reason by itself.");
     const om = q.filter((x) => num(x[2]));
     if (om.length > 1) add(H, "margin", "Operating margin", pct(om[om.length - 1][2] / om[om.length - 1][1] * 100), "context", mini("line", { v: om.map((x) => x[2] / x[1]) }), (h) => drawMargin(h, c));
-    if (st && [st.interestCoverage, st.debtToEquity, st.currentRatio].some(num)) add(H, "bs", "Balance sheet", (st.balanceSheetFlags || []).length ? `${st.balanceSheetFlags.length} flag${st.balanceSheetFlags.length > 1 ? "s" : ""}` : "no flags", (st.balanceSheetFlags || []).length ? lean(-1, dir) : "context", mini("pos", { p: (st.balanceSheetFlags || []).length ? 0.2 : 0.8 }), (h) => drawBalance(h, c));
-    if (st && st.valueTrapRisk) add(H, "trap", "Value trap", "possible", lean(-1, dir), mini("pos", { p: 0.15 }), (h) => drawTrap(h, c));
+    if (st && [st.interestCoverage, st.debtToEquity, st.currentRatio].some(num)) add(H, "bs", "Balance sheet", (st.balanceSheetFlags || []).length ? `${st.balanceSheetFlags.length} flag${st.balanceSheetFlags.length > 1 ? "s" : ""}` : "no flags", "context", mini("pos", { p: (st.balanceSheetFlags || []).length ? 0.2 : 0.8 }), (h) => drawBalance(h, c), "The lines (3×, 200%, 1.0) are this dashboard’s own. More debt than its peers is not by itself a bad sign: ask what the debt is for.");
+    if (c.trap) add(H, "trap", "Value-trap risk", `recovery forecast after falling as much as ${g0(c.slide.worst)}`, dir === "long" ? "against" : "context", mini("bars", { v: [o.g1, o.g2], c: [DOWN, STOCK], est: [0, 1] }), (h) => drawTrap(h, c), "A forecast recovery in a stock that has already halved: the question is whether next year’s number is real.");
     return out;
   }
   const lean = (v, dir) => (v === 0 || !dir ? "context" : v === (dir === "short" ? -1 : 1) ? "for" : "against");
@@ -763,5 +920,5 @@ const TWShow = (ui) => {
   }
   const close = () => { if (shut) shut(); };
 
-  return { macroRows, microRows, context, list, tally, pairBars, equation, markOf, close };
+  return { yard, guideText, guideWhat, guideHead, macroRows, microRows, context, list, tally, pairBars, equation, markOf, close };
 };

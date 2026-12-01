@@ -1,4 +1,4 @@
-/* PTM trade workflow — calculations only (no page code), so they can be tested alone. */
+/* Trade workflow — calculations only (no page code), so they can be tested alone. */
 "use strict";
 
 const TC = (() => {
@@ -295,6 +295,87 @@ const TC = (() => {
     };
   }
 
+  /** The investment philosophy's rules for the book as a whole, described and never enforced. sev: 2 serious, 1 look at
+   *  it, 0 a note. positions: [{ticker, dir, cap, usd, beta, sector, industry, profile}]; call: {v, d} or null. */
+  function bookChecks(positions, call) {
+    const ps = (Array.isArray(positions) ? positions : []).filter((p) => p && (p.dir === "long" || p.dir === "short") && p.ticker);
+    if (!ps.length) return [];
+    const L = ps.filter((p) => p.dir === "long"), M = ps.filter((p) => p.dir === "short"), out = [], add = (id, sev, text) => out.push({ id, sev, text });
+    const B = (v) => "$" + (v >= 1e12 ? (v / 1e12).toFixed(1) + "T" : (v / 1e9).toFixed(v < 1e10 ? 1 : 0) + "B");
+    if (ps.length === 1) add("sides", 0, `One ${ps[0].dir} so far. The investment philosophy always holds both sides.`);
+    else if (!M.length) add("sides", 2, "No shorts in this book. The investment philosophy always holds both sides.");
+    else if (!L.length) add("sides", 2, "No longs in this book. The investment philosophy always holds both sides.");
+    for (const p of M) if (num(p.cap) && p.cap < SHORT_CAP) add("shortSize", 2, `${p.ticker} is a short in a ${B(p.cap)} company. Under $20B a short carries takeover risk.`);
+    for (const p of L) if (num(p.cap) && (p.cap > LONG_CAP[1] || p.cap < LONG_CAP[0])) add("longSize", 0, `${p.ticker} is a long in a ${B(p.cap)} company, outside the $3B to $10B band longs are usually looked for in.`);
+    if (M.some((p) => num(p.cap) && p.cap < LONG_CAP[1]) && L.some((p) => num(p.cap) && p.cap > LONG_CAP[1])) add("shape", 2, "Your shorts are the smaller companies and your longs the larger ones. The investment philosophy wants the reverse.");
+    for (const a of L) for (const b of M) {
+      if (a.industry && a.industry === b.industry) add("pair", 1, `Long ${a.ticker} and short ${b.ticker} are both in ${a.industry}. Is ${b.ticker} a bad stock in its own right, or a hedge?`);
+      else if (a.sector && a.sector !== "Unknown" && a.sector === b.sector) add("sector", 0, `Long ${a.ticker} and short ${b.ticker} are both in ${a.sector} (a broad match, this dashboard’s own widening of the rule).`);
+    }
+    for (const p of M) if (p.profile === PROFILES.short[6][0]) add("hedge", 0, `${p.ticker} was still growing, only behind its group, when it was shorted: closer to a hedge than a short.`);
+    const themes = ps.map((p) => (typeof p.theme === "string" ? p.theme.trim().toLowerCase() : ""));
+    if (ps.length > 1 && themes[0] && themes.every((t) => t === themes[0])) add("theme", 1, `The whole book rests on one theme: ${ps[0].theme.trim()}.`);
+    const net = ps.reduce((a, p) => a + (num(p.usd) ? p.usd : 0), 0), bk = ps.every((p) => num(p.beta) && num(p.usd)), bnet = bk ? ps.reduce((a, p) => a + p.usd * p.beta, 0) : null;
+    const want = call && call.v === "long" ? 1 : call && call.v === "short" ? -1 : 0, name = want > 0 ? "Net long" : "Net short", m = (v) => "$" + Math.round(Math.abs(v)).toLocaleString("en-US");
+    if (!call || !["long", "short", "neutral"].includes(call.v)) { if (ps.length > 1) add("call", 0, "No macro call is recorded, so the book cannot be set beside it."); }
+    else if (want && net * want < 0) add("call", 2, `Your call is ${name} (${call.d}). The book is net ${net < 0 ? "short" : "long"} by ${m(net)}.`);
+    else if (want && num(bnet) && bnet * want < 0) add("callBeta", 1, `In dollars the book agrees with your ${name} call, but allowing for beta it is net ${bnet < 0 ? "short" : "long"} by ${m(bnet)}.`);
+    return out.sort((a, b) => b.sev - a.sev);
+  }
+
+  /** Weekdays after `a` up to and including `b` (market holidays are not known here, so they count). */
+  function weekdays(a, b) {
+    if (!isIso(a) || !isIso(b)) return null;
+    const x = Date.parse(a), n = Math.round((Date.parse(b) - x) / 86400000);
+    if (n <= 0) return 0;
+    const w = new Date(x).getUTCDay(), weeks = Math.floor(n / 7);
+    let c = weeks * 5;
+    for (let i = 1; i <= n % 7; i++) { const d = (w + i) % 7; if (d !== 0 && d !== 6) c++; }
+    return c;
+  }
+  const HORIZON = [20, 60];         // trading days: the one-to-three-month window ideas are worked in
+
+  /** The share, the market and the sector from the entry close, each set to 100 there. Prices only, no dividends. */
+  function race(days, own, market, sector, from, to) {
+    if (!Array.isArray(days) || !Array.isArray(own) || !Array.isArray(market) || !isIso(from)) return null;
+    let i0 = -1, i1 = -1;
+    for (let i = 0; i < days.length; i++) { if (days[i] <= from && num(own[i])) i0 = i; if (days[i] <= to && num(own[i])) i1 = i; }
+    if (i0 < 0 || i1 <= i0 || days[0] > from) return null;
+    const line = (s) => {
+      if (!Array.isArray(s) || !num(s[i0]) || s[i0] <= 0) return [];
+      const out = [];
+      for (let i = i0; i <= i1; i++) if (num(s[i])) out.push([days[i], s[i] / s[i0] * 100]);
+      return out;
+    };
+    const o = line(own), m = line(market), s = line(sector), ch = (l) => (l.length > 1 ? l[l.length - 1][1] - 100 : null);
+    return o.length > 1 ? { own: o, market: m, sector: s, ownPct: ch(o), marketPct: ch(m), sectorPct: ch(s) } : null;
+  }
+  /** Did it beat (a long) or lag (a short) both its sector and the market? */
+  function raceVerdict(dir, own, market, sector) {
+    if (![own, market, sector].every(num)) return null;
+    const n = [market, sector].filter((x) => (dir === "short" ? own < x : own > x)).length;
+    return n === 2 ? "both" : n === 1 ? "one" : "neither";
+  }
+
+  /** The ten things an idea needs, as ticks (true), crosses (false) and question marks (null). x: the idea's facts. */
+  function ideaTicks(x) {
+    const has = (s) => typeof s === "string" && s.trim().length > 0, short = x.dir === "short", all = (a) => (a.some((v) => v === false) ? false : a.every((v) => v === true) ? true : null);
+    const cats = Array.isArray(x.catalysts) ? x.catalysts.filter(isIso) : [], last = cats.slice().sort().pop(), inside = isIso(x.by) && cats.some((d) => d >= x.today && d <= x.by), S = x.kind && STRUCTURES[x.kind];
+    const t3 = (v) => (v === true || v === false ? v : null);
+    return [
+      { id: "call", label: "Macro call recorded and recent", ok: num(x.call) && x.call <= 7 },
+      { id: "read", label: "Both kinds of evidence read", ok: !!x.macroOk && !!x.microOk },
+      { id: "why", label: "Why the market prices it this way", ok: has(x.edge) },
+      { id: "market", label: short ? "The market marks it down" : "The market pays up for it", ok: x.pe === "for" ? true : x.pe === "against" ? false : null },
+      { id: "cat", label: "A catalyst inside the dates", ok: inside },
+      { id: "time", label: "Timing says now", ok: x.go === "now" },
+      { id: "struct", label: "A structure that reaches the catalyst", ok: !!S && (!S.k || (isIso(x.x) && (!last || x.x >= last))) },
+      { id: "beat", label: short ? "Expected to lag sector and market" : "Expected to beat sector and market", ok: has(x.beat) },
+      { id: "fit", label: short ? "Size, profile and head-checks" : "Size and growth profile", ok: x.dir ? all([t3(x.sizeOk), t3(x.fits), ...(short ? (Array.isArray(x.heads) && x.heads.length ? x.heads.map(t3) : [null]) : [])]) : null },
+      { id: "conv", label: "Conviction rated", ok: num(x.conviction) },
+    ];
+  }
+
   function correlation(a, b, n = 126) {
     if (!a || !b) return null;
     const ra = [], rb = [];
@@ -431,17 +512,44 @@ const TC = (() => {
     for (const k of ["fy1", "fy2"]) { const x = obj(obj(f.revEst)[k]); if (pos(x.avg)) out.revEst[k] = { avg: x.avg, low: nn(x.low), high: nn(x.high) }; }
     const s = obj(f.short), d = obj(f.div), t = obj(f.target), w = obj(f.weekly);
     out.short = pos(s.shares) && pos(s.adv30) ? { shares: s.shares, prior: pos(s.prior), asOf: isIso(s.asOf) ? s.asOf : null, pctFloat: pos(s.pctFloat), adv30: s.adv30, days: s.shares / s.adv30 } : null;
-    out.div = { rate: pos(d.rate), payout: nn(d.payout), recent: pairs(d.recent, pos) };
+    out.div = { rate: pos(d.rate), payout: nn(d.payout), recent: pairs(d.recent, pos), known: Array.isArray(d.recent) };   // known: the dividend history was really loaded
     out.target = pos(t.mean) ? { low: pos(t.low), mean: t.mean, median: pos(t.median), high: pos(t.high), n: nn(t.n) || 0 } : null;
     out.weekly = isIso(w.start) && Array.isArray(w.v) && w.v.length > 60 && Array.from(w.v).every(pos) ? { start: w.start, v: w.v } : null;
+    out.guidance = cleanGuidance(f.guidance);
+    const trio = (x) => ({ avg: nn(obj(x).avg), low: nn(obj(x).low), high: nn(obj(x).high) });
+    out.qEst = arr(f.qEst).map(obj).filter((q) => isIso(q.end)).slice(0, 2).map((q) => ({ end: q.end, eps: trio(q.eps), rev: trio(q.rev) }));
     return out;
+  }
+
+  const GUIDE_ACTIONS = ["raised", "lowered", "reaffirmed", "narrowed", "initiated", "updated"];
+  const SEC_PAGE = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/\d{1,10}\/[\w\-]{1,40}\/[\w.\-]{0,80}$/;
+  /** What the company itself forecast in its latest earnings release, or null. Only links to SEC's own site are kept. */
+  function cleanGuidance(g) {
+    g = obj(g);
+    if (g.status !== "found" && g.status !== "none_found") return null;
+    const rel = obj(g.release), one = (x) => {
+      x = obj(x);
+      if (!["eps", "revenue"].includes(x.metric) || !["year", "quarter"].includes(x.horizon) || !["range", "point", "floor", "ceiling"].includes(x.form) || !["per_share", "millions", "pct_growth"].includes(x.unit)) return null;
+      let lo = nn(x.low), hi = nn(x.high);
+      if (x.form === "point") lo = hi = lo ?? hi;
+      if (x.form === "floor") hi = null;
+      if (x.form === "ceiling") lo = null;
+      if ((lo === null && hi === null) || (x.form === "range" && (lo === null || hi === null || lo > hi)) || !isIso(x.periodEnd)) return null;
+      if (x.unit !== "pct_growth" && x.metric === "revenue" && [lo, hi].some((v) => v !== null && v <= 0)) return null;
+      const before = (v) => (GUIDE_ACTIONS.slice(0, 4).includes(x.action) ? nn(v) : null);
+      return { metric: x.metric, basis: x.basis === "adjusted" || x.basis === "gaap" ? x.basis : null, horizon: x.horizon, period: (str(x.period) || "").slice(0, 24), periodEnd: x.periodEnd, form: x.form, unit: x.unit, low: lo, high: hi,
+        cur: (str(x.currency) || "USD").slice(0, 3), action: GUIDE_ACTIONS.includes(x.action) ? x.action : null, prevLow: before(x.prevLow), prevHigh: before(x.prevHigh), sentence: (str(x.sentence) || "").replace(/\s+/g, " ").trim().slice(0, 240) };
+    };
+    const items = arr(g.items).map(one).filter(Boolean).slice(0, 12);
+    if (g.status === "found" && !items.length) return null;
+    return { status: g.status, filed: isIso(rel.filed) ? rel.filed : null, url: SEC_PAGE.test(str(rel.url) || "") ? rel.url : null, items: g.status === "found" ? items : [] };
   }
 
   /** One ticker's market block with every field present and well-formed, or null without a price. */
   function cleanMarket(m) {
     m = obj(m);
     if (!pos(m.price)) return null;
-    const out = { price: m.price, asOf: isIso(m.asOf) ? m.asOf : "", exDiv: isIso(m.exDiv) ? m.exDiv : null, closes: Array.from(arr(m.closes), pos) };
+    const out = { price: m.price, lite: m.lite === true, asOf: isIso(m.asOf) ? m.asOf : "", exDiv: isIso(m.exDiv) ? m.exDiv : null, closes: Array.from(arr(m.closes), pos) };
     for (const k of STATS) out[k] = nn(m[k]);
     const e = m.earnings, v = obj(m.vol);
     out.earnings = e && typeof e === "object" && !Array.isArray(e) ? { fetchedAt: str(e.fetchedAt), next: isIso(e.next) ? e.next : null, nextWhen: ["before", "after", "during"].includes(e.nextWhen) ? e.nextWhen : null,
@@ -456,8 +564,81 @@ const TC = (() => {
   function cleanPeers(g) {
     g = obj(g);
     const rows = arr(g.rows).filter((r) => Array.isArray(r) && typeof r[0] === "string" && r[0])
-      .map((r) => [r[0], str(r[1]) || r[0], nn(r[2]), pos(r[3]), str(r[4]) || "USD", nn(r[5]), nn(r[6]), nn(r[7])]);
+      .map((r) => [r[0], str(r[1]) || r[0], nn(r[2]), pos(r[3]), str(r[4]) || "USD", nn(r[5]), nn(r[6]), nn(r[7]), ...(num(r[8]) ? [r[8]] : [])]);
     return rows.length ? { kind: g.kind === "sector" ? "sector" : "industry", label: str(g.label) || "its group", minCap: pos(g.minCap) || 3e9, fetchedAt: str(g.fetchedAt), rows } : null;
+  }
+
+  /* ------------------------------ the whole market ------------------------------ */
+
+  const CAP_CLASSES = [[1e9, "micro"], [3e9, "small"], [10e9, "mid"], [40e9, "large"], [Infinity, "mega"]];
+  const capClass = (cap) => (num(cap) && cap > 0 ? CAP_CLASSES.find((x) => cap < x[0])[1] : null);
+  const MIN_GROUP = 5, MAX_LEFT_OUT = 400;
+
+  /** The market file, checked. Raw rows are [sym, name, industry index, cap in $B, price, currency, eps0, eps1, eps2, analysts, refreshed]. */
+  function cleanUniverse(u) {
+    u = obj(u);
+    const inds = arr(u.industries).map((x) => (Array.isArray(x) && str(x[0]) ? [x[0], str(x[1]) || ""] : null));
+    const rows = [], by = new Map();
+    for (const r of arr(u.rows)) {
+      if (!Array.isArray(r) || !str(r[0]) || by.has(r[0]) || !pos(r[4])) continue;
+      const i = Number.isInteger(r[2]) && inds[r[2]] ? r[2] : -1;
+      const row = { sym: r[0], name: str(r[1]) || r[0], industry: i >= 0 ? inds[i][0] : null, sector: i >= 0 ? inds[i][1] : null, cap: pos(r[3]) ? r[3] * 1e9 : null,
+        price: r[4], cur: str(r[5]) || "USD", e0: nn(r[6]), e1: nn(r[7]), e2: nn(r[8]), n: nn(r[9]) || 0, at: str(r[10]) };
+      by.set(row.sym, row);
+      rows.push(row);
+    }
+    if (!rows.length) return null;
+    rows.sort((a, b) => (b.cap || 0) - (a.cap || 0));
+    // when many companies have no industry, the groups that could be formed would be arbitrary leftovers
+    const untagged = rows.filter((r) => !r.industry).length > 0.1 * rows.length;
+    return { fetchedAt: str(u.fetchedAt), minCap: pos(u.minCap) || 3e9, rows, by, groups: new Map(), untagged };
+  }
+
+  /** A company's comparison group from the market file: its industry, or its sector when the industry is too small. */
+  function universeGroup(u, industry, sector, set) {
+    if (!u || u.untagged || (!industry && !sector)) return null;
+    const out = set && Array.isArray(set.ex) ? set.ex.filter((x) => typeof x === "string").slice(0, MAX_LEFT_OUT).sort() : [], use = set && set.med ? "median" : "mean";
+    const key = industry + "|" + sector + "|" + use + "|" + out.join(",");
+    if (u.groups.has(key)) return u.groups.get(key);
+    // a group is only as good as its coverage: if under 60% of an industry has estimates yet, decline, so the page can fall back
+    const whole = industry ? u.rows.filter((r) => r.industry === industry) : [];
+    let rows = whole.filter((r) => num(r.e1)), kind = "industry", label = industry;
+    if (whole.length >= MIN_GROUP && rows.length < 0.6 * whole.length) { u.groups.set(key, null); return null; }
+    if (rows.length < MIN_GROUP && sector) { rows = u.rows.filter((r) => r.sector === sector && num(r.e1)); kind = "sector"; label = sector; }
+    const g = rows.length >= 3 ? cleanPeers({ kind, label, minCap: u.minCap, fetchedAt: u.fetchedAt, rows: rows.map((r) => [r.sym, r.name, r.cap / 1e9, r.price, r.cur, r.e0, r.e1, r.e2, r.n]) }) : null;
+    if (g) { g.out = out.filter((x) => g.rows.some((r) => r[0] === x)); g.use = use; }
+    u.groups.set(key, g);
+    return g;
+  }
+
+  /** A basic market block for a company that is in the market file but not in your list's detailed data. */
+  function liteMarket(r, asOf) {
+    return cleanMarket({ price: r.price, asOf, lite: true, fund: { equity: true, name: r.name, cur: "USD", sector: r.sector, industry: r.industry, mcap: r.cap,
+      eps: num(r.e0) && num(r.e1) ? { eps0: r.e0, cur: r.cur, fy1: { avg: r.e1, n: r.n }, fy2: { avg: r.e2 } } : null } });
+  }
+
+  /** Best matches for what was typed: exact symbol, then symbols starting with it (largest companies first), then names. */
+  function searchTickers(q, u, dir, limit = 8) {
+    q = String(q || "").trim().toUpperCase().replace(/\s+/g, " ");
+    if (!q) return [];
+    const alt = q.replace(/[. ]/g, "-");            // share classes are written BRK-B here, however they are typed
+    const starts = (sym) => sym.startsWith(q) || sym.startsWith(alt);
+    const out = [], seen = new Set();
+    const push = (sym, name, tag) => { if (!seen.has(sym) && out.length < limit) { seen.add(sym); out.push({ sym, name, tag }); } };
+    const tagU = (r) => [r.industry, capClass(r.cap) ? capClass(r.cap) + " cap" : ""].filter(Boolean).join(" · ");
+    const tagD = (d) => (d[2] === "E" ? "fund (ETF)" : "");
+    const rows = u ? u.rows : [], list = Array.isArray(dir) ? dir : [];
+    const word = (name) => { const n = name.toUpperCase(); return n.startsWith(q) || n.includes(" " + q); };
+    for (const k of [q, alt]) if (u && u.by.has(k)) push(k, u.by.get(k).name, tagU(u.by.get(k)));
+    const exact = list.find((d) => d[0] === q || d[0] === alt);
+    if (exact) push(exact[0], exact[1], tagD(exact));
+    for (const r of rows) if (starts(r.sym)) push(r.sym, r.name, tagU(r));
+    for (const d of list) { if (out.length >= limit) break; if (starts(d[0])) push(d[0], d[1], tagD(d)); }
+    if (q.length >= 2) {
+      for (const r of rows) { if (out.length >= limit) break; if (word(r.name)) push(r.sym, r.name, tagU(r)); }
+      for (const d of list) { if (out.length >= limit) break; if (word(d[1])) push(d[0], d[1], tagD(d)); }
+    }
+    return out;
   }
 
   /* ------------------------------ long and short setups ------------------------------ */
@@ -467,6 +648,9 @@ const TC = (() => {
   const CAP_GROWTH = 100;    // one company's growth counts for at most this much in an average
   const CAP_PE = 100;
   const LONG_CAP = [3e9, 10e9], SHORT_CAP = 20e9;
+  // Two lines of this dashboard's own, each shown wherever it is used:
+  const LOW_GROWTH = 5;        // growth under this is barely above inflation: ahead of a weak group is not the same as growing
+  const PEG_MIN_GROWTH = 10;   // under this a PEG mostly measures how small the growth figure is, so it is not carried into a price
   const DAYS_TO_COVER = [15, 20, 30];
 
   const growth = (now, before) => (num(now) && num(before) && before !== 0 ? ((now - before) / Math.abs(before)) * 100 : null);
@@ -494,20 +678,154 @@ const TC = (() => {
     return o;
   }
 
-  /** Averages across a peer group: plain means, as taught, with single outliers limited. */
+  /** Averages across a peer group: plain means, with single outliers limited. */
   function peerStats(group) {
     if (!group || !Array.isArray(group.rows)) return null;
-    const rows = group.rows.map(([sym, name, cap, price, cur, e0, e1, e2]) => ({ sym, name, cap, ...ratios(price, e0, e1, e2, cur === "USD") }));
+    const left = new Set(Array.isArray(group.out) ? group.out : []), median = group.use === "median";
+    const rows = group.rows.filter((r) => !left.has(r[0])).map(([sym, name, cap, price, cur, e0, e1, e2]) => ({ sym, name, cap, ...ratios(price, e0, e1, e2, cur === "USD") }));
     const stat = (key, lo, hi) => {
       const v = rows.map((r) => r[key]).filter(num);
       if (v.length < 3) return { mean: null, median: null, n: v.length, capped: 0 };
       const s = v.slice().sort((a, b) => a - b), h = s.length >> 1;
-      return { mean: v.reduce((a, x) => a + clamp(x, lo, hi), 0) / v.length, median: s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2, n: v.length, capped: v.filter((x) => x < lo || x > hi).length };
+      const plain = v.reduce((a, x) => a + clamp(x, lo, hi), 0) / v.length, mid = s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2;
+      // "mean" is the yardstick everything is compared with: the plain average, or the median when that was chosen for this group
+      return { mean: median ? mid : plain, plain, median: mid, n: v.length, capped: v.filter((x) => x < lo || x > hi).length };
     };
     const pegs = (key) => { for (const r of rows) if (num(r[key]) && r[key] <= 0) r[key] = null; return stat(key, 0, 10); };
-    return { rows, kind: group.kind, label: group.label, minCap: group.minCap, fetchedAt: group.fetchedAt,
+    return { rows, kind: group.kind, label: group.label, minCap: group.minCap, fetchedAt: group.fetchedAt, use: median ? "median" : "mean", word: median ? "median" : "average", left: left.size,
       g1: stat("g1", -CAP_GROWTH, CAP_GROWTH), g2: stat("g2", -CAP_GROWTH, CAP_GROWTH),
       pe1: stat("pe1", 0, CAP_PE), pe2: stat("pe2", 0, CAP_PE), peg1: pegs("peg1"), peg2: pegs("peg2") };
+  }
+
+  /** Price = PEG × growth % × EPS, for next year. At a PEG of 1 this is the price if the market
+   *  pays one times next year's growth. No answer without positive growth and positive earnings. */
+  /** Whether this year's PEG rests on enough growth to be carried into a what-if price. */
+  const pegUsable = (o) => !!o && num(o.peg1) && o.peg1 > 0 && num(o.g1) && o.g1 >= PEG_MIN_GROWTH && !o.flip1 && !o.small;
+  /** A long profile that fits on paper but only against a weak group, or on little growth of its own. */
+  const weakGrowth = (o, s) => !!o && !!s && [o.g1, o.g2].every(num) && (o.g1 < LOW_GROWTH || o.g2 < LOW_GROWTH || (num(s.g1) && s.g1 <= 0) || (num(s.g2) && s.g2 <= 0));
+  function pegPrice(o, peg = 1) {
+    // growth that only rebounds from a fall this year is a recovery, not a rate the market pays a multiple of
+    if (!o || !num(peg) || peg <= 0 || !num(o.g2) || !num(o.e2) || o.g2 <= 0 || o.e2 <= 0 || o.flip2 || (num(o.g1) && o.g1 < 0)) return null;
+    return peg * o.g2 * o.e2;
+  }
+
+  /** Company guidance beside what analysts expect, each item in its own unit. year: 1 for the fiscal
+   *  year in progress, 2 for the next, 0 otherwise. street is null when the two cannot fairly be set
+   *  side by side, and `why` says which reason applies:
+   *    past      the period has already been reported          year     a year the estimates here do not cover
+   *    quarter   a quarter the estimates here do not cover     growth   no growth rate to compare for a quarter's EPS
+   *    gaap      as-reported EPS against adjusted estimates    basis    the release does not say which basis, and it is far from analysts
+   *    organic   organic or currency-neutral revenue           variant  another adjusted version of a figure already compared
+   *    currency  a different currency                          base     last year's figure is not in yet
+   *    estimate  no analyst figure                                                                       */
+  function guidanceRows(f) {
+    const g = f && f.guidance, e = f && f.eps;
+    if (!g || g.status !== "found") return [];
+    const fye = e ? e.fye : null;
+    const last = (f.annual || []).filter((r) => fye && Math.abs(days(r[0], fye)) < 45).pop(), rev0 = last ? last[1] : null;
+    const grow = (est, base) => ({ avg: growth(est.avg, base), low: growth(est.low, base), high: growth(est.high, base) });
+    // an EPS figure with no basis named is the as-reported one whenever the same release also gives an adjusted figure for that period
+    const twin = (it) => it.metric === "eps" && !it.basis && g.items.some((x) => x !== it && x.metric === "eps" && x.horizon === it.horizon && x.periodEnd === it.periodEnd && x.unit === it.unit && x.basis === "adjusted");
+    const rows = g.items.map((it) => {
+      const mid = num(it.low) && num(it.high) ? (it.low + it.high) / 2 : num(it.low) ? it.low : it.high, basis = twin(it) ? "gaap" : it.basis;
+      let n = 0, street = null, why = null;
+      if (it.horizon === "year") {
+        // the year must end on the company's own year end, a whole number of years on, and must have begun by about the time of the release
+        const d = fye ? days(fye, it.periodEnd) : null, k = d === null ? 0 : Math.round(d / 365.25);
+        if (d !== null && Math.abs(d - k * 365.25) <= 35 && !(g.filed && days(g.filed, it.periodEnd) > 365 + 100)) n = k;
+        if (d !== null && k <= 0 && Math.abs(d - k * 365.25) <= 35) why = "past";
+      }
+      if (why) { /* already reported */ }
+      else if (it.horizon === "quarter") {
+        // analysts' own figures for that quarter; growth guidance is measured from the same quarter a year earlier
+        const q = (f.qEst || []).find((x) => Math.abs(days(x.end, it.periodEnd)) <= 20), m = (v) => (num(v) ? v / 1e6 : null);
+        const ago = (f.quarterly || []).find((x) => Math.abs(days(x[0], it.periodEnd) - 365) <= 20);
+        if (!q) why = e && fye && days(it.periodEnd, fye) > 300 ? "past" : "quarter";
+        else if (it.metric === "eps") { if (basis === "gaap") why = "gaap"; else if (!e) why = "estimate"; else if (it.cur !== (e.cur || "USD")) why = "currency"; else if (it.unit === "per_share") street = { ...q.eps }; else why = "growth"; }
+        else if (basis === "adjusted") why = "organic";
+        else if (it.cur !== (f.cur || "USD")) why = "currency";
+        else if (it.unit === "millions") street = { avg: m(q.rev.avg), low: m(q.rev.low), high: m(q.rev.high) };
+        else if (it.unit === "pct_growth") { if (ago) street = grow(q.rev, ago[1]); else why = "base"; }
+      } else if (n !== 1 && n !== 2) why = "year";
+      else if (it.metric === "eps") {
+        if (basis === "gaap") why = "gaap";
+        else if (!e || !e.fy1) why = "estimate";
+        else if (it.cur !== (e.cur || "USD")) why = "currency";
+        else { const est = n === 1 ? e.fy1 : e.fy2, base = n === 1 ? e.eps0 : e.fy1.avg; street = it.unit === "per_share" ? { avg: est.avg, low: est.low, high: est.high } : it.unit === "pct_growth" ? grow(est, base) : null; }
+      } else if (basis === "adjusted") why = "organic";
+      else if (it.cur !== (f.cur || "USD")) why = "currency";
+      else {
+        const est = f.revEst ? f.revEst["fy" + n] : null, base = n === 1 ? rev0 : f.revEst && f.revEst.fy1 ? f.revEst.fy1.avg : null, m = (v) => (num(v) ? v / 1e6 : null);
+        if (est && it.unit === "pct_growth" && !num(base)) why = "base";
+        else if (est) street = it.unit === "millions" ? { avg: m(est.avg), low: m(est.low), high: m(est.high) } : it.unit === "pct_growth" ? grow(est, base) : null;
+      }
+      if (street && !num(street.avg)) street = null;
+      if (street && !(num(street.low) && num(street.high) && street.low <= street.avg && street.avg <= street.high)) street = { avg: street.avg, low: null, high: null };
+      let gap = !street ? null : it.unit === "pct_growth" ? mid - street.avg : street.avg > 0 ? (mid / street.avg - 1) * 100 : null;
+      // with no basis named, only a figure close to the analysts' is taken to be on their basis
+      if (street && it.metric === "eps" && !basis && num(gap) && Math.abs(gap) > 15) { street = null; gap = null; why = "basis"; }
+      return { ...it, basis, year: n, mid, street, gap, why: street ? null : why || "estimate" };
+    });
+    // several adjusted versions of the same figure (comparable, currency-neutral, ...): only the one nearest the analysts' is set beside them
+    const kin = new Map();
+    for (const r of rows) if (r.street && r.metric === "eps") { const k = [r.horizon, r.periodEnd, r.unit].join("|"), o = kin.get(k); if (!o || Math.abs(r.gap) < Math.abs(o.gap)) kin.set(k, r); }
+    for (const r of rows) if (r.street && r.metric === "eps" && kin.get([r.horizon, r.periodEnd, r.unit].join("|")) !== r) { r.street = null; r.gap = null; r.why = "variant"; }
+    const rank = (r) => (r.metric === "eps" ? 0 : 4) + (r.horizon === "year" ? 0 : 2) + (r.horizon === "year" && r.year !== 1 ? 1 : 0) + (r.street ? 0 : 0.5) + (r.why === "past" ? 8 : 0);
+    // of several figures of the same kind, the one nearest the analysts' is the one they are tracking
+    const near = (r) => (num(r.gap) ? Math.abs(r.gap) : 1e9);
+    return rows.map((r, i) => [rank(r), near(r), i, r]).sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]).map((x) => x[3]);
+  }
+
+  /** Whether the guidance on file is too old to lean on: its release is more than about four months
+   *  old, or every period it covers has ended. A newer release has then not been read. */
+  function guidanceStale(f, todayIso) {
+    const g = f && f.guidance;
+    if (!g || !isIso(todayIso)) return false;
+    if (g.filed && days(g.filed, todayIso) > 135) return true;
+    return g.items.length > 0 && g.items.every((it) => days(it.periodEnd, todayIso) > 45);
+  }
+
+  /** Which way the guidance moved, if it says so plainly: the year's EPS figure leads, and no other
+   *  figure in the release may have moved the other way. */
+  function guidanceLean(rows) {
+    const head = rows && rows[0];
+    if (!head || head.metric !== "eps" || head.horizon !== "year" || head.why === "past") return 0;
+    const dir = head.action === "raised" ? 1 : head.action === "lowered" ? -1 : 0;
+    return dir && !rows.some((r) => r.action === (dir > 0 ? "lowered" : "raised")) ? dir : 0;
+  }
+
+  /** What a company's own EPS forecast for the year in progress does to the price if today's PEG
+   *  holds: price = PEG × growth to the forecast × the forecast. Null unless everything is positive. */
+  function guidancePrice(row, o) {
+    // a floor or a ceiling is not a forecast of where earnings land, and a PEG built on little growth is not carried forward
+    if (!row || !o || row.metric !== "eps" || row.year !== 1 || row.basis === "gaap" || !row.street || row.form === "floor" || row.form === "ceiling" || !num(o.e0) || o.e0 <= 0 || !pegUsable(o)) return null;
+    const eps = row.unit === "per_share" ? row.mid : row.unit === "pct_growth" ? o.e0 * (1 + row.mid / 100) : null, g = growth(eps, o.e0);
+    return num(eps) && eps > 0 && num(g) && g > 0 ? { eps, g, peg: o.peg1, price: o.peg1 * g * eps } : null;
+  }
+
+  /** What is known about dividends falling due by a date. "none" only when the company's dividend
+   *  history was loaded and is empty: a figure that is missing is never read as "pays nothing". */
+  function dividendState(m, by, todayIso) {
+    const f = m && m.fund, d = f && f.div;
+    if (!m) return { state: "unknown", date: null, why: "no data for this ticker here" };
+    if (f && f.equity === false) return { state: "unknown", date: null, why: "a fund: its payments are not loaded" };
+    if (m.lite || !d || !d.known) return { state: "unknown", date: null, why: "dividend data not loaded" };
+    const last = d.recent.length ? d.recent[d.recent.length - 1] : null;
+    if (!num(d.rate) && !(last && days(last[0], todayIso) <= 400)) return { state: "none", date: null, why: "pays none" };
+    const ex = isIso(m.exDiv) && m.exDiv >= todayIso ? m.exDiv : null;
+    if (!ex) return { state: "unknown", date: null, why: "pays one; next date not known" };
+    return ex > by ? { state: "after", date: ex, why: `next due ${ex}, after the trade` } : { state: "due", date: ex, why: `due ${ex}` };
+  }
+
+  /** The price that keeps this year's P/E on next year's earnings. */
+  const holdPrice = (o) => (o && num(o.pe1) && num(o.e2) && o.e2 > 0 ? o.pe1 * o.e2 : null);
+
+  /** How much of the fiscal year in progress has gone. With little of it left, next year's numbers
+   *  carry more of the weight; past its end the year is finished and waiting for its report. */
+  function yearProgress(fye, todayIso) {
+    if (!isIso(fye) || !isIso(todayIso)) return null;
+    const d = days(fye, todayIso);
+    return d < 0 || d > 800 ? null : { frac: Math.min(1, d / 365.25), months: Math.min(12, Math.floor(d / 30.4375)), ended: d >= 365 };
   }
 
   const PROFILES = {
@@ -549,6 +867,75 @@ const TC = (() => {
     return g2 <= FLAT ? 4 : 6;
   }
 
+  /* ------------------------------ one industry, screened ------------------------------ */
+
+  // The order a group is worked through. Long: what the market pays most for first (P/E against the
+  // group, this year then next), then whether growth explains it, then size. Short: size first, then
+  // a discount in both years, then growth that is behind the group and turning down.
+  const LONG_STEPS = [["pe1", "P/E above the group this year"], ["pe2", "and next year"], ["eg", "ahead of the group in both years"], ["size", "no bigger than about $10B"]];
+  const SHORT_STEPS = [["size", "$20B or more"], ["pe", "P/E below the group in both years"], ["eg", "growth behind the group, and falling or flat"]];
+
+  /** A whole comparison group as the screen shows it: every company's six figures beside the group's
+   *  averages, where it ranks, how far it gets through the long and the short filters, and how many
+   *  companies survive each step. opts.exclude: symbols left out of the averages (a figure that skews
+   *  them); opts.median: compare with the median instead of the plain average. */
+  /** Whether the group's P/E falls next year, on the companies that have one in both years: with any
+   *  others in, it can rise or fall only because the list of companies changed. */
+  function peFalls(rows, ex) {
+    const both = rows.filter((r) => !ex.has(r.sym) && r.o && num(r.o.pe1) && num(r.o.pe2));
+    if (both.length < 3) return null;
+    const m = (k) => both.reduce((a, r) => a + clamp(r.o[k], 0, CAP_PE), 0) / both.length;
+    return m("pe2") < m("pe1");
+  }
+  function screenGroup(group, opts = {}) {
+    if (!group || !Array.isArray(group.rows) || !group.rows.length) return null;
+    const ex = new Set(Array.isArray(opts.exclude) ? opts.exclude : Array.isArray(group.out) ? group.out : []), med = opts.median !== undefined ? !!opts.median : group.use === "median";
+    const stats = peerStats({ ...group, out: [...ex], use: med ? "median" : "mean" });
+    const pick = (k) => { const v = stats && stats[k] ? stats[k].mean : null; return num(v) ? v : null; };
+    const avg = { g1: pick("g1"), g2: pick("g2"), pe1: pick("pe1"), pe2: pick("pe2"), peg1: pick("peg1"), peg2: pick("peg2") };
+    const above = (v, a) => num(v) && num(a) && v > a * (1 + FLAT_PE), below = (v, a) => num(v) && num(a) && v < a * (1 - FLAT_PE);
+    const held = (v) => (num(v) ? clamp(v, -CAP_GROWTH, CAP_GROWTH) : v);        // compared on the same footing as it is averaged
+    const rows = group.rows.map(([sym, name, capB, price, cur, e0, e1, e2, analysts]) => {
+      const cap = num(capB) && capB > 0 ? capB * 1e9 : null, usd = cur === "USD";
+      let o = num(e0) && num(e1) ? ownNumbers({ eps0: e0, fy1: { avg: e1 }, fy2: { avg: num(e2) ? e2 : null } }, price, usd) : null;
+      if (!o && num(e1)) {      // no last-year figure: it still feeds the group's P/E and next-year averages, so it must be seen, ranked and removable
+        o = { ...ratios(price, null, e1, num(e2) ? e2 : null, usd), partial: true, flip1: false, flip2: num(e2) && e1 * e2 < 0, small: Math.abs(e1) < 0.25 };
+        if (o.flip2) { o.g2 = clamp(o.g2, -CAP_GROWTH, CAP_GROWTH); o.peg2 = null; }
+      }
+      const r = { sym, name, cap, size: capClass(cap), price, cur, analysts: num(analysts) ? analysts : null, out: ex.has(sym), o, lp: null, sp: null, long: 0, short: 0, checks: {} };
+      if (!o) return r;
+      const ready = num(o.g1) && num(o.g2) && num(avg.g1) && num(avg.g2);
+      r.lp = ready ? longProfile(o, avg) : null;
+      r.sp = ready ? shortProfile(o, avg) : null;
+      const c = r.checks, L = [above(o.pe1, avg.pe1), above(o.pe2, avg.pe2), rel(held(o.g1), avg.g1) > 0 && rel(held(o.g2), avg.g2) > 0, num(cap) && cap <= LONG_CAP[1]];
+      // what cannot be measured (no price in dollars, no last-year figure, no size) is not the same as failing
+      const can = { long_pe1: [o.pe1, avg.pe1], long_pe2: [o.pe2, avg.pe2], long_eg: [o.g1, o.g2, avg.g1, avg.g2], long_size: [cap], short_size: [cap], short_pe: [o.pe1, o.pe2, avg.pe1, avg.pe2], short_eg: [o.g1, o.g2, avg.g1, avg.g2] };
+      r.unknown = Object.fromEntries(Object.entries(can).map(([k, v]) => [k, !v.every(num)]));
+      r.weak = weakGrowth(o, avg);
+      r.odd = !!(o.small || o.flip1 || o.flip2);
+      const S = [num(cap) && cap >= SHORT_CAP, below(o.pe1, avg.pe1) && below(o.pe2, avg.pe2), !!r.sp && PROFILES.short[r.sp][1] === "fits"];
+      LONG_STEPS.forEach(([id], i) => { c["long_" + id] = L[i]; });
+      SHORT_STEPS.forEach(([id], i) => { c["short_" + id] = S[i]; });
+      while (r.long < L.length && L[r.long]) r.long++;
+      while (r.short < S.length && S[r.short]) r.short++;
+      // what a survivor is then looked at for; none of these removes a name
+      c.peg = num(o.peg1) && num(o.peg2) ? o.peg1 > 1 && o.peg2 > 1 : null;             // above 1 in both years confirms the P/E message
+      c.faster = num(o.g1) && num(o.g2) ? o.g2 > o.g1 + FLAT : null;                    // growth speeding up
+      c.peFalls = num(o.pe1) && num(o.pe2) ? o.pe2 < o.pe1 : null;                      // its own P/E falls as earnings grow (rises as they fall)
+      c.grows = num(o.g1) && num(o.g2) ? o.g1 > 0 && o.g2 > 0 : null;
+      return r;
+    });
+    const rank = (key) => { const v = rows.filter((r) => r.o && num(r.o[key])).sort((a, b) => b.o[key] - a.o[key]); v.forEach((r, i) => { (r.rank = r.rank || {})[key] = i + 1; }); return v.length; };
+    const ranked = { pe1: rank("pe1"), g1: rank("g1"), g2: rank("g2") };
+    rows.filter((r) => num(r.cap)).sort((a, b) => b.cap - a.cap).forEach((r, i) => { (r.rank = r.rank || {}).cap = i + 1; });
+    const withEst = rows.filter((r) => r.o).length;
+    const funnel = (steps, key) => [{ id: "all", label: "companies with estimates", n: withEst }, ...steps.map(([id, label], i) => ({ id, label, n: rows.filter((r) => r[key] > i).length }))];
+    return { label: group.label, kind: group.kind, minCap: group.minCap, fetchedAt: group.fetchedAt, n: rows.length, withEst, excluded: rows.filter((r) => r.out).length, median: med, avg, stats, ranked, rows,
+      // the group's own direction: growth speeding up is a tailwind; a P/E that falls next year means its earnings are rising
+      backdrop: { growthRising: num(avg.g1) && num(avg.g2) ? avg.g1 > 0 && avg.g2 > avg.g1 + FLAT : null, recovering: num(avg.g1) && num(avg.g2) ? avg.g1 <= 0 && avg.g2 > 0 : null, peFalling: peFalls(rows, ex), shrinking: num(avg.g1) && num(avg.g2) ? avg.g1 < 0 && avg.g2 < 0 : null },
+      funnel: { long: funnel(LONG_STEPS, "long"), short: funnel(SHORT_STEPS, "short") } };
+  }
+
   /** How far a fallen stock is down its slide: too late once it has been half or more below its
    *  three-year high (a later bounce is the turnaround phase), too early while it still holds
    *  above its 200-day average, otherwise in the window. */
@@ -564,11 +951,16 @@ const TC = (() => {
   function setupMarks(dir, o, s, x) {
     const L = dir === "long", m = {}, tri = (v, yes, no) => (v === yes ? "for" : v === no ? "against" : "context");
     const p = L ? longProfile(o, s) : shortProfile(o, s);
-    m.profile = p === null ? "context" : { fits: "for", risky: "context", no: "against" }[PROFILES[dir][p][1]];
-    m.eg1 = tri(rel(o.g1, s.g1), L ? 1 : -1, L ? -1 : 1);
-    m.eg2 = tri(rel(o.g2, s.g2), L ? 1 : -1, L ? -1 : 1);
-    m.seq = tri(rel(o.g2, o.g1), L ? 1 : -1, L ? -1 : 1);
-    m.tail = !num(s.g1) || !num(s.g2) ? "context" : L ? (s.g2 <= 0 ? "against" : tri(rel(s.g2, s.g1), 1, -1)) : s.g2 > 0 ? "for" : "context";
+    // profiles 11 to 13 are this dashboard's names for combinations outside the ten usual ones: context, not a verdict.
+    // A long that only beats a weak group, or grows very little itself, is context too.
+    m.profile = p === null || p > 10 ? "context" : L && PROFILES.long[p][1] === "fits" && weakGrowth(o, s) ? "context" : { fits: "for", risky: "context", no: "against" }[PROFILES[dir][p][1]];
+    const egMark = (g, sg) => { const r = rel(g, sg), k = tri(r, L ? 1 : -1, L ? -1 : 1); return L && k === "for" && !(g > 0) ? "context" : k; };   // shrinking less than the group is not growth
+    m.eg1 = egMark(o.g1, s.g1);
+    m.eg2 = egMark(o.g2, s.g2);
+    // when earnings shrink in both years, "by less" is neither a long's speeding up nor against a short
+    const both = num(o.g1) && num(o.g2) && o.g1 < 0 && o.g2 < 0, r12 = rel(o.g2, o.g1);
+    m.seq = both ? (!L && r12 < 0 ? "for" : "context") : tri(r12, L ? 1 : -1, L ? -1 : 1);
+    m.tail = !num(s.g1) || !num(s.g2) ? "context" : L ? (s.g2 <= 0 ? "against" : s.g1 <= 0 ? "context" : tri(rel(s.g2, s.g1), 1, -1)) : s.g2 > 0 ? "for" : "context";
     const pes = [o.pe1, o.pe2, s.pe1, s.pe2].every(num);
     const hi = 1 + FLAT_PE, lo = 1 - FLAT_PE;
     const above = pes && o.pe1 > s.pe1 * hi && o.pe2 > s.pe2 * hi, below = pes && o.pe1 < s.pe1 * lo && o.pe2 < s.pe2 * lo;
@@ -577,10 +969,32 @@ const TC = (() => {
     m.est = !num(x.estChange) ? "context" : tri(x.estChange > 1 ? 1 : x.estChange < -1 ? -1 : 0, L ? 1 : -1, L ? -1 : 1);
     m.cap = !num(x.cap) ? "context" : L ? (x.cap >= LONG_CAP[0] && x.cap <= LONG_CAP[1] ? "for" : "against") : x.cap >= SHORT_CAP ? "for" : "against";
     m.slide = L || !x.slide ? "context" : x.slide.stage === "window" ? "for" : "against";
+    // a head-check for a short, never a source of ideas: for a long it is only context
     m.cover = L || !num(x.days) ? "context" : x.days >= DAYS_TO_COVER[0] ? "against" : "context";
     m.div = "context";
     return { profile: p, marks: m };
   }
+
+  /* ------------------------------ the macro checklist's private records ------------------------------ */
+
+  // c: how often (W, M, Q); reads: what the owner can record. Nothing here is computed or scored.
+  const SURVEY_READS = { rising: "Rising, above 50", peak: "Declining from a peak", below: "Below 50", trough: "Turning up from a trough" };
+  const CHECKS = {
+    fed: { c: "W", reads: { pre: "Pre-emptive", re: "Reactive" } },
+    real: { c: "W", reads: { cheap: "Cheap money", dear: "Expensive money" } },
+    curve: { c: "W", reads: { normal: "Normal", toinv: "Flat, toward inversion", tosteep: "Flat, toward steepening", inverted: "Inverted" } },
+    credit: { c: "W", reads: { calm: "Calm", widening: "Widening", blowout: "Blowing out", easing: "Coming back in" } },
+    vix: { c: "W", reads: { low: "Low", rising: "Rising", high: "High", falling: "Falling" } },
+    m2: { c: "M", reads: { fits: "Consistent", odds: "At odds" } },
+    ismM: { c: "M", reads: SURVEY_READS }, ismS: { c: "M", reads: SURVEY_READS },
+    both: { c: "M", reads: { mfg: "Manufacturing leading", svc: "Services leading", same: "Moving together" } },
+    cons: { c: "M", reads: { strong: "Strong long lean", long: "Long lean", short: "Short lean", context: "Needs context" } },
+    house: { c: "Q", reads: {} },
+  };
+  const VIEW = { gdp: ["upfast", "upslow", "down"], earn: ["up", "down"], mkt: ["up", "down"], vol: ["up", "down"], liq: ["more", "less"], loop: [1, 2, 3, 4] };
+  const SURVEYS = { ismM: ["pmi", "no", "inv", "prod", "emp", "sd", "ci", "prices", "backlog", "exp", "imp"], ismS: ["pmi", "ba", "no", "emp", "sd", "backlog"], umich: ["ics", "ice", "icc"] };
+  const SURVEY_MAX = 150, SURVEY_MONTHS = 1500;
+  const newer = (a, b) => { const out = { ...(a || {}) }; for (const [k, v] of Object.entries(b || {})) if (!out[k] || (v.u || 0) > (out[k].u || 0)) out[k] = v; return out; };
 
   /* ------------------------------ journal merge ------------------------------ */
 
@@ -597,15 +1011,30 @@ const TC = (() => {
     const trades = [...by.values()].filter((t) => !(gone[t.id] >= (t.u || 0)));
     trades.sort((x, y) => (x.created < y.created ? -1 : x.created > y.created ? 1 : x.id < y.id ? -1 : 1));
     const sa = a.settings || {}, sb = b.settings || {};
-    return { v: 1, settings: (sb.u || 0) > (sa.u || 0) ? sb : sa, trades, gone };
+    // your list of tickers: the most recent add or remove of each one wins
+    const watch = { ...(a.watch || {}) };
+    for (const [k, w] of Object.entries(b.watch || {})) if (!watch[k] || (w.u || 0) > (watch[k].u || 0)) watch[k] = w;
+    // how each group's averages are worked out (companies left out, median): the latest choice per group wins
+    const groups = { ...(a.groups || {}) };
+    for (const [k, g] of Object.entries(b.groups || {})) if (!groups[k] || (g.u || 0) > (groups[k].u || 0)) groups[k] = g;
+    // your macro calls are a log: every entry from either copy is kept, and a withdrawal sticks
+    const calls = new Map();
+    for (const c of [...(a.calls || []), ...(b.calls || [])]) { const o = calls.get(c.u); if (!o || (c.x && !o.x)) calls.set(c.u, c); }
+    // the checklist: the latest record of each row, of the view, and of each survey month wins
+    const surveys = {};
+    for (const k of Object.keys(SURVEYS)) { const m = newer((a.surveys || {})[k], (b.surveys || {})[k]); if (Object.keys(m).length) surveys[k] = m; }
+    const va = a.view || { u: 0 }, vb = b.view || { u: 0 };
+    return { v: 1, settings: (sb.u || 0) > (sa.u || 0) ? sb : sa, trades, gone, watch, groups, calls: [...calls.values()].sort((x, y) => x.u - y.u).slice(-400),
+      checks: newer(a.checks, b.checks), view: (vb.u || 0) > (va.u || 0) ? vb : va, surveys };
   }
 
   return {
     num, days, addDays, cdf, option, solveVol, volAt, legValue, unitValue, unitAt, multOf, STRUCTURES, defaultStrikes, strikesOk, nearest,
     expiryProfit, limits, breakevens, riskPerUnit, capitalPerUnit, planProblems, rewardRisk, typicalMove,
     openQty, openedQty, avgPx, fees, profit, opened, closed, rMultiple, openRisk,
-    cleanMarket, cleanFund, cleanPeers, isIso,
-    FLAT, CAP_GROWTH, CAP_PE, LONG_CAP, SHORT_CAP, DAYS_TO_COVER, PROFILES, growth, rel, ratios, ownNumbers, peerStats, longProfile, shortProfile, slide, setupMarks,
-    exposures, correlation, ruleChecks, maxUnits, bootstrap, trackStats, merge,
+    cleanMarket, cleanFund, cleanPeers, cleanGuidance, guidanceRows, guidancePrice, guidanceStale, guidanceLean, isIso, capClass, cleanUniverse, universeGroup, liteMarket, searchTickers,
+    FLAT, FLAT_PE, CAP_GROWTH, CAP_PE, LONG_CAP, SHORT_CAP, DAYS_TO_COVER, PROFILES, growth, rel, ratios, ownNumbers, dividendState, pegPrice, pegUsable, weakGrowth, LOW_GROWTH, PEG_MIN_GROWTH, holdPrice, yearProgress, peerStats, MAX_LEFT_OUT, longProfile, shortProfile, slide, setupMarks, screenGroup, LONG_STEPS, SHORT_STEPS,
+    CHECKS, VIEW, SURVEYS, SURVEY_MAX, SURVEY_MONTHS,
+    weekdays, HORIZON, race, raceVerdict, ideaTicks, exposures, bookChecks, correlation, ruleChecks, maxUnits, bootstrap, trackStats, merge,
   };
 })();

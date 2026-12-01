@@ -1,5 +1,5 @@
 {
-  "_readme": "User-editable config for the PTM dashboard. Edit watchlist, manual macro inputs (with asOf dates), and weights, then re-run: python3 fetch_data.py",
+  "_readme": "User-editable config for the Quant Dashboard. 'watchlist' is the starting list (and what the public page carries full detail for); your own list is kept privately with your trades. Edit weights or manual macro inputs (with asOf dates), then re-run: python3 fetch_data.py",
   "watchlist": [
     "AAPL",
     "MSFT",
@@ -20,17 +20,6 @@
     "PG",
     "KO"
   ],
-  "pegBaseline": 1.15,
-  "pegBaselineBySector": {
-    "Technology": 1.3,
-    "Communication Services": 1.2,
-    "Consumer Cyclical": 1.1,
-    "Financial Services": 1.0,
-    "Energy": 0.9,
-    "Industrials": 1.1,
-    "Healthcare": 1.15,
-    "Consumer Defensive": 1.1
-  },
   "manualInputs": {
     "_note": "All inputs update automatically. A private reading can be placed in config.local.json (git-ignored) with value, previous and asOf; it is used until it is 90 days old. Never put licensed figures (ISM, Caixin/RatingDog) in this file: it is public.",
     "ism_manufacturing": {

@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 import fetch_data as F
 
 MAX_AGE_H = 20
-VERSION = 2              # raise when the stored shape changes, so old copies are refetched
+VERSION = 3              # raise when the stored shape changes, so old copies are refetched
 MIN_CAP = 3e9
 MIN_PEERS = 5            # fewer than this is not an average: use the whole sector
 MAX_SECTOR_PEERS = 120
@@ -99,7 +99,7 @@ def fiscal_years(quarters, fye, eps0):
     return None
 
 
-def eps_block(quarters, fye, est, gaap):
+def eps_block(quarters, fye, est, gaap, est_cur=None, acct=None):
     """est: rows 0y/+1y of Yahoo's earnings estimate. gaap: {period end: diluted EPS}."""
     e0 = fin(est["0y"].get("yearAgoEps"))
     out = {"eps0": e0, "fye": fye, "hist": [], "src": None, "soFar": None}
@@ -121,7 +121,7 @@ def eps_block(quarters, fye, est, gaap):
         done = [q[1] for q in quarters[idx + 1:idx + 4]]
         out["soFar"] = {"n": len(done), "v": round(sum(done), 4)} if done else None
         out["fye"] = end.isoformat() if end else fye
-    elif gaap:
+    elif gaap and est_cur == acct:        # reported EPS is in the company's own currency: never mixed with estimates in another
         out["src"] = "GAAP"
         for d in sorted(gaap)[-5:]:
             out["hist"].append({"end": d, "v": round(gaap[d], 4)})
@@ -174,6 +174,25 @@ def estimate_currency(t, fallback):
     return fallback
 
 
+def quarter_estimates(t):
+    """Analysts' figures for the quarter in progress and the next one, with each quarter's end date:
+    [{"end", "eps": {avg, low, high}, "rev": {avg, low, high}}]. Company guidance for a quarter is set beside these."""
+    def raw(x):
+        return fin(x.get("raw") if isinstance(x, dict) else x)
+
+    out = []
+    try:
+        for r in t._analysis._earnings_trend or []:
+            end = str(r.get("endDate") or "")[:10]
+            if r.get("period") in ("0q", "+1q") and re.fullmatch(r"\d{4}-\d\d-\d\d", end):
+                ee, rv = r.get("earningsEstimate") or {}, r.get("revenueEstimate") or {}
+                out.append({"end": end, "eps": {k: raw(ee.get(k)) for k in ("avg", "low", "high")},
+                            "rev": {k: raw(rv.get(k)) for k in ("avg", "low", "high")}})
+    except Exception:
+        pass
+    return out
+
+
 def trend_rows(df):
     """How each year's consensus moved: [90 days ago, 60, 30, 7, now]."""
     out = {}
@@ -187,23 +206,39 @@ def trend_rows(df):
     return out
 
 
+RETRY_H = 3              # a block with no estimates may be a bad answer: ask again soon
+GONE_H = 72              # estimates missing this long are accepted as really gone
+
+
+def fresh(prev):
+    return bool(prev) and prev.get("v") == VERSION and age_hours(prev.get("fetchedAt")) < (
+        MAX_AGE_H if prev.get("eps") or prev.get("equity") is False else RETRY_H)
+
+
 def fetch_fund(t, bars, divs, quarters, prev):
     """Fundamentals for one ticker. Raises if the essentials are missing."""
-    if prev and prev.get("v") == VERSION and age_hours(prev.get("fetchedAt")) < MAX_AGE_H:
-        return prev
+    if fresh(prev):
+        return retry_guidance(getattr(t, "ticker", None), prev)
     info = t.info or {}
+    # yfinance hides most HTTP errors and hands back empty answers: never store one as "this company has no data"
+    if not info.get("quoteType") and not info.get("marketCap"):
+        raise ValueError("an empty company page came back")
     if info.get("quoteType") not in (None, "EQUITY"):
         return {"fetchedAt": stamp(), "v": VERSION, "equity": False}
     est = est_dict(t.earnings_estimate)
+    if not est.get("0y") and (prev or {}).get("eps") and age_hours(prev.get("fetchedAt")) < GONE_H:
+        raise ValueError("analyst estimates came back empty where there were some")
     ann = statement(t.income_stmt, ["Total Revenue", "Operating Income", "Diluted EPS"], 5)
     qtr = statement(t.quarterly_income_stmt, ["Total Revenue", "Operating Income"], 6)
     gaap = {r[0]: r[3] for r in ann if r[3] is not None}
     out = {"fetchedAt": stamp(), "v": VERSION, "equity": True, "name": info.get("shortName"), "cur": info.get("financialCurrency"),
            "sector": info.get("sector"), "industry": info.get("industry"), "mcap": fin(info.get("marketCap"))}
     if est.get("0y"):
-        out["eps"] = eps_block(quarters, iso_day(info.get("lastFiscalYearEnd")), est, gaap)
-        out["eps"]["cur"] = estimate_currency(t, info.get("financialCurrency"))
+        est_cur = estimate_currency(t, info.get("financialCurrency"))
+        out["eps"] = eps_block(quarters, iso_day(info.get("lastFiscalYearEnd")), est, gaap, est_cur, info.get("financialCurrency"))
+        out["eps"]["cur"] = est_cur
         out["eps"]["trend"] = trend_rows(t.eps_trend)
+        out["qEst"] = quarter_estimates(t)
         try:
             r = t.eps_revisions
             out["eps"]["revisions"] = {name: [int(fin(r.at[k, "upLast30days"]) or 0), int(fin(r.at[k, "downLast30days"]) or 0)]
@@ -237,7 +272,109 @@ def fetch_fund(t, bars, divs, quarters, prev):
     h = t.history(period="5y", interval="1wk", auto_adjust=False)
     wk = [(d.strftime("%Y-%m-%d"), float(v)) for d, v in h["Close"].items() if math.isfinite(float(v)) and float(v) > 0]
     out["weekly"] = {"start": wk[0][0], "v": [round(v, 2) for _, v in wk]} if len(wk) > 60 else None
+    out["guidance"] = company_guidance(getattr(t, "ticker", None), out, prev)
+    out["guideTry"] = stamp()
     return out
+
+
+GUIDE_KEYS = ("metric", "basis", "horizon", "period", "periodEnd", "form", "unit", "low", "high", "currency", "action",
+              "prevLow", "prevHigh", "confidence")
+
+
+def has_reader():
+    """The release reader is an optional part. Without it there is no guidance at all, including any stored earlier."""
+    import importlib.util
+    return importlib.util.find_spec("guidance_data") is not None
+
+
+def reader_version():
+    """A short fingerprint of the release reader. Guidance stored by an earlier reader is read again,
+    so a fix to the reader reaches every company at once instead of waiting for its next report."""
+    try:
+        import hashlib
+        import guidance_data
+        from pathlib import Path
+        return hashlib.sha1(Path(guidance_data.__file__).read_bytes()).hexdigest()[:10]
+    except Exception:
+        return None
+
+
+GUIDE_LIMIT_S = 25           # one company's filings may not hold up the rest for longer than this
+GUIDE = {"fails": 0}         # after two failures in a row the SEC step is skipped for the rest of the run
+
+
+def within(seconds, fn, *args, **kw):
+    """fn(*args) or TimeoutError. The work carries on in a background thread that is simply abandoned."""
+    import threading
+    box = {}
+
+    def run():
+        try:
+            box["v"] = fn(*args, **kw)
+        except Exception as e:
+            box["e"] = e
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(seconds)
+    if "e" in box:
+        raise box["e"]
+    if "v" not in box:
+        raise TimeoutError(f"no answer in {seconds} s")
+    return box["v"]
+
+
+GUIDE_RETRY_H = 2
+
+
+def retry_guidance(ticker, block):
+    """A fundamentals block still young enough to keep, with its guidance read again if the last read
+    failed, came from an older reader or never happened, and was not tried in the last couple of hours."""
+    if not has_reader():
+        return {**block, "guidance": None} if block.get("guidance") else block
+    g = block.get("guidance") or {}
+    good = g.get("status") in ("found", "none_found", "no_release") and g.get("reader") == reader_version()
+    if good or not block.get("eps") or age_hours(block.get("guideTry")) < GUIDE_RETRY_H or GUIDE["fails"] >= 2:
+        return block
+    return {**block, "guidance": company_guidance(ticker, block, block), "guideTry": stamp()}
+
+
+def company_guidance(ticker, fund, prev):
+    """What the company itself forecast in its latest earnings release, read from the filing at the SEC
+    (guidance_data.py). The release is only read again when a newer one has been filed. When this run
+    cannot tell (network, no filing list), the previous answer stands."""
+    if not has_reader():
+        return None
+    old = (prev or {}).get("guidance")
+    if not ticker or not fund.get("eps") or GUIDE["fails"] >= 2:
+        return old
+    rv = reader_version()
+    same_reader = old if old and old.get("reader") == rv else None       # only then may an unchanged release be reused unread
+    try:
+        import guidance_data
+        e, rev = fund["eps"], fund.get("revEst") or {}
+        hints = {"fyEnd": e.get("fye"), "eps0": e.get("eps0"), "eps1": (e.get("fy1") or {}).get("avg"), "eps2": (e.get("fy2") or {}).get("avg"),
+                 "rev1": (rev.get("fy1") or {}).get("avg"), "rev2": (rev.get("fy2") or {}).get("avg")}
+        last = [r for r in fund.get("annual") or [] if e.get("fye") and r[0][:7] == e["fye"][:7]]
+        if last:
+            hints["rev0"] = last[-1][1]
+        g = within(GUIDE_LIMIT_S, guidance_data.guidance_for, ticker, hints={k: v for k, v in hints.items() if v is not None}, prev=same_reader)
+    except Exception as ex:
+        GUIDE["fails"] += 1
+        F.log(f"guidance {ticker}: {type(ex).__name__}: {ex}" + ("; skipping it for the rest of this run" if GUIDE["fails"] >= 2 else ""))
+        return old
+    if same_reader is not None and g is same_reader:
+        GUIDE["fails"] = 0
+        return old
+    if g.get("status") not in ("found", "none_found"):
+        if g.get("status") == "error":
+            GUIDE["fails"] += 1
+            F.log(f"guidance {ticker}: {g.get('error')}")
+        return old or {"status": g.get("status") or "error", "fetchedAt": g.get("fetchedAt"), "reader": rv}
+    GUIDE["fails"] = 0
+    rel = g.get("release") or {}
+    items = [{**{k: it.get(k) for k in GUIDE_KEYS}, "sentence": " ".join(str(it.get("sentence") or "").split())[:240]} for it in g.get("items") or []]
+    return {"status": g["status"], "fetchedAt": g.get("fetchedAt"), "reader": rv, "release": {k: rel.get(k) for k in ("filed", "accession", "url")}, "items": items[:12]}
 
 
 # ----------------------------------------------------------------------- peers

@@ -465,6 +465,7 @@ def ticker_data(ticker, spx, rate, prev=None):
     keep = bars[-CLOSES_KEPT:]
     out["days"] = [b[0] for b in keep]
     out["closes"] = [round(b[4], 2) for b in keep]
+    out["refreshedAt"] = now_utc().isoformat(timespec="seconds")
     return out
 
 
@@ -476,14 +477,45 @@ def short_rate(yield_curve):
         return 0.04
 
 
-def fetch_trade(tickers, rate, prev):
-    """prev: the previous payload's `trade` block (or None)."""
+# Broad sector funds, shown beside a position as a stand-in for "its sector".
+SECTOR_FUNDS = ("XLK", "XLV", "XLF", "XLY", "XLP", "XLI", "XLE", "XLB", "XLU", "XLRE", "XLC")
+
+
+def fetch_bench(axis, prev):
+    """Daily closes of the sector funds on the shared dates. A fund that fails keeps its earlier prices, lined up by date."""
+    import yfinance as yf
+    old, old_days, out = (prev or {}).get("bench") or {}, (prev or {}).get("days") or [], {}
+    for sym in SECTOR_FUNDS:
+        try:
+            bars, _ = fetch_bars(yf.Ticker(sym))
+            m = {b[0]: round(b[4], 2) for b in bars}
+            if len(m) < 30:
+                raise ValueError("not enough price history")
+        except Exception as e:
+            F.log(f"sector fund {sym}: {type(e).__name__}: {e}")
+            m = dict(zip(old_days, old.get(sym) or []))
+        closes = [m.get(d) for d in axis]
+        if sum(c is not None for c in closes) > 20:
+            out[sym] = closes
+        time.sleep(0.1)
+    return out
+
+
+def fetch_trade(tickers, rate, prev, peers=True, reuse=(), bench=True):
+    """prev: the previous payload's `trade` block (or None). peers=False when the whole-market
+    file already holds every industry group. reuse: tickers that keep their previous block this run."""
     prev = prev or {}
     old = prev.get("tickers", {})
     spx_bars = spx_daily()
+    if len(spx_bars) < 300:        # an empty answer must stop here, before every company is lined up against it
+        raise ValueError("no S&P 500 history came back")
     spx = {b[0]: b[4] for b in spx_bars}
     out, failed = {}, []
     for tk in tickers:
+        if tk in reuse:            # waits this hour: keeps its earlier block, or waits without one
+            if old.get(tk):
+                out[tk] = old[tk]
+            continue
         try:
             out[tk] = ticker_data(tk, spx, rate, old.get(tk))
         except Exception as e:
@@ -502,13 +534,14 @@ def fetch_trade(tickers, rate, prev):
             m = dict(zip(prev["days"], v["closes"]))
             v["closes"] = [m.get(d) for d in axis]
     s = price_stats(spx_bars, [], spx)
-    peers, peers_failed = fund_data.fetch_peers([v.get("fund") for v in out.values()], prev.get("peers"))
+    peers, peers_failed = fund_data.fetch_peers([v.get("fund") for v in out.values()], prev.get("peers")) if peers else ({}, [])
     return {
         "fetchedAt": now_utc().isoformat(timespec="seconds"),
         "rate": round(rate, 5),
         "days": axis,
         "spx": {**{k: r2(v) for k, v in s.items()}, "closes": [round(spx[d], 2) for d in axis]},
         "tickers": out,
+        "bench": fetch_bench(axis, prev) if bench else {},
         "peers": peers,
         "calendar": macro_calendar(prev.get("calendar")),
         "failed": failed,
@@ -526,6 +559,17 @@ def journal_tickers(path):
         return []
 
 
+def journal_watch(path):
+    """The list of tickers kept on this Mac, oldest first, or None while it is still the starting
+    list (never read in public builds)."""
+    try:
+        w = json.loads(Path(path).read_text()).get("doc", {}).get("watch") or {}
+        rows = sorted((float(v.get("u") or 0), k) for k, v in w.items() if isinstance(v, dict) and valid_ticker(k) and v.get("on"))
+        return [k for _, k in rows] if w else None
+    except Exception:
+        return None
+
+
 def valid_ticker(s):
     return bool(re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,9}", s or ""))
 
@@ -539,11 +583,15 @@ def one_ticker(ticker):
     except Exception:
         prev = {}
     tr = prev.get("trade") or {}
+    have_market = bool((prev.get("universe") or {}).get("rows"))
     block = fetch_trade([ticker], tr.get("rate") or short_rate(prev.get("yieldCurveSnapshot")),
-                        {"tickers": {}, "calendar": [], "peers": tr.get("peers")})
+                        {"tickers": {}, "calendar": tr.get("calendar") or [], "peers": tr.get("peers")}, peers=not have_market, bench=False)
     if ticker not in block["tickers"]:
         raise ValueError("Yahoo has no usable price history for " + ticker)
-    stocks, _ = F.fetch_stocks({**cfg, "watchlist": [ticker]})
+    try:
+        stocks, _ = F.fetch_stocks({**cfg, "watchlist": [ticker]})
+    except Exception:
+        stocks = []
     return F.clean({"ticker": ticker, "days": block["days"], "trade": block["tickers"][ticker], "peers": block["peers"],
                     "stock": stocks[0] if stocks else None})
 

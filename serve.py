@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PTM dashboard server: static files, on-demand refresh, and the private trade journal.
+Quant Dashboard server: static files, on-demand refresh, and the private trade journal.
 
   GET  /                → dashboard (static files from this directory)
   POST /refresh         → run fetch_data.py in the background (deduped)
@@ -295,6 +295,15 @@ class Handler(SimpleHTTPRequestHandler):
         doc = body["doc"]
         if not isinstance(doc, dict) or not isinstance(doc.get("trades"), list):
             raise ValueError("not a trade journal")
+        # A page loaded before the list existed sends the journal without it. Keep what is stored.
+        try:
+            with JOURNAL_LOCK:
+                stored = (read_journal().get("doc") or {})
+            for key in ("watch", "groups", "calls", "checks", "view", "surveys"):
+                if key not in doc and stored.get(key):
+                    doc[key] = stored[key]
+        except Exception:
+            pass
         ok, j = save_journal(body["baseRev"], doc)
         if ok:
             self._json({"rev": j["rev"], "savedAt": j["savedAt"]})

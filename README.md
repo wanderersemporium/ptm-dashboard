@@ -1,4 +1,4 @@
-# PTM Quant Dashboard
+# Quant Dashboard
 
 **Public, auto-updating link: https://wanderersemporium.github.io/ptm-dashboard/**
 
@@ -9,23 +9,76 @@ to `vintages.jsonl` (a true point-in-time record for future backtests), and that
 GitHub from auto-disabling the schedule after 60 idle days. Trigger an off-schedule refresh from the
 repo's Actions tab → "Refresh data & deploy to Pages" → Run workflow.
 
-A local, self-refreshing dashboard implementing the PTM indicator framework as a four-stage funnel:
+A local, self-refreshing dashboard that works from the big picture down to single stocks, as a four-stage funnel:
 
-1. **Macro Tide — Leading indicators** (yield curve, real rates, M2, credit spreads, VIX, ISM PMIs,
-   consumer expectations, building permits, NFIB, Caixin, Eurozone ESI) → each scored bullish /
-   neutral / bearish, weighted into a composite **Tide Score** (−100…+100).
-2. **Confirmation — Coincident** (housing starts vs the permits signal from 6 months earlier) →
-   verifies the leading signal is translating into physical activity.
-3. **The Call — Portfolio Bias** (Risk-On / Lean Long / Neutral / Lean Short / Risk-Off) plus the
-   **divergence check**: the S&P 500's own trend vs the fundamental composite. Lagging data
-   (reported GDP, corporate profits, housing completions) is shown as context only.
-4. **Bottom-Up Quant Screen** — watchlist fundamentals, sector-relative P/E ranking, PEG implied
-   target prices (P = PEG baseline × G × forward EPS) with an interactive calculator, and
-   balance-sheet health / value-trap filtering. Includes the quant-comps forward-estimate set
-   (mirrors the Google Sheet): **EPS FY1/FY2/FY3, EG F1/F2/F3, PE FY1/FY2/FY3, PEG F1/F2/F3** —
-   FY1/FY2 from Yahoo analyst consensus (same source as the sheet's Apps Script), FY3 = FY2 grown
-   at analyst long-term growth with fallback to F2 growth when LTG isn't published. PE F1 / PEG F1 /
-   PEG F2 are sortable columns in the table; the full FY grid is in each ticker's detail panel.
+1. **The Price of Money** (weekly): Fed watch, the real 10-year yield, the yield curve, corporate credit, the VIX
+   alongside, and M2 as a check on the rest.
+2. **Businesses and Consumers** (monthly): the two ISM surveys (figures typed in by the owner, private; the public
+   page shows a Fed-survey stand-in for manufacturing), the two side by side, consumer sentiment, and household
+   capacity each quarter.
+3. **The View and Your Call**: every row on one board, what the owner expects (growth, earnings, market, volatility,
+   liquidity), and the owner's recorded call: net long, neutral or net short.
+4. **Bottom-Up Quant Screen** — your list of tickers against each company's industry: P/E ranking
+   ("what the market pays most for"), earnings growth this fiscal year and next against the group,
+   PEG, a price calculator (P = PEG × growth % × EPS) and balance-sheet health / value-trap flags.
+   Everything is on the fiscal-year basis: **FY0** is the last reported fiscal year, **FY1/FY2** are
+   analyst averages for the year in progress and the next, growth FY1 = FY1 vs FY0, growth FY2 =
+   FY2 vs FY1, PEG = P/E ÷ growth %. FY3 = FY2 grown at the analysts' long-term rate (FY2's rate
+   when none is published). The same calculations drive the trade workflow, so the two always agree.
+
+## Finding ideas: one industry at a time
+
+Stage 4 opens with **Find the outliers in one industry** (`screen.js`, figures from `TC.screenGroup`). Pick any of
+the ~140 industries in the whole-market file and a lens:
+
+- **Long lens**, in this order: P/E above the group this year, and next year, growth ahead of the group in both
+  years, no bigger than about $10B. A PEG above 1, growth speeding up and a falling P/E are shown as confirmation only.
+- **Short lens**: $20B or more, P/E below the group in both years, growth behind the group and turning down.
+
+A strip counts how many companies survive each step; a chart places every company by P/E against the group
+(across) and growth against the group (up); the table is ranked by P/E, with the group's average as its first row.
+**Leave out** removes a company whose figures skew the average, and **Median** swaps the yardstick; both choices
+are saved with your trades and apply in the trade workflow too. What survives is an outlier worth more work,
+never a trade.
+
+## The macro checklist and your call
+
+Stages 1 and 2 (`macro.js`, arithmetic in `macro_calc.js`, data from `macro_data.py`) are a checklist of eleven rows.
+Each row has a tick, how often it is due, a miniature, the reading in a few words and the owner's own one-tap read,
+and opens to the full picture. A tick means looked at, never passed. Reads, notes, survey figures, expectations and
+calls are private: kept with the trade journal, never in `data.json`, this repository or the published site.
+
+The investment philosophy sets no score or weighting, and no level switches the bias by itself. The call is the
+owner's judgment, recorded with its date together with what was read and expected that day. The page reminds after
+a week. The old **Tide Score**, market stress, housing, small business, China and euro-area readings and the lagging
+strip are in a closed drawer at the foot of stage 3, labelled as this dashboard's own; none of them feeds the call.
+
+Lines on the checklist that are this dashboard's own, and say so where they appear: "flat" as 10-year minus 2-year
+between 0 and half a point; the 4, 13 and 52-week windows; the percent rank (share of other values below) and
+interpolated percentiles; which lens a row sits in; the two-year high and low of a survey; 58 as "near 60"; the
+months-in-a-row count; the VIX reading words; the weekly schedule of rows; the market P/E (all US-listed companies
+over $3B). Credit spreads by rating are licensed and appear only on the private copy; Moody's Aaa/Baa is the public
+stand-in. Real yield is the 10-year minus CPI over the year, matched by calendar month: a month whose year-ago CPI
+was never published (October 2026 against October 2025) has no figure.
+
+Known gaps: the VIX reading rules, building-permit rules, commodity prices and international money markets are not
+known here, so there are no rows for them. No survey history is shipped: it has to be typed or pasted in.
+
+## Your list and the whole market
+
+There is no fixed watchlist. Both views show **your list**: search any US-listed ticker or company
+name and add it; remove one with ✕. Until you change it, the list is the starting set in `config.json`.
+
+- `universe_data.py` builds the **whole-market file** about once a day: every US-listed company over
+  $3B (about 1,700), each with its Yahoo industry and sector, market value, price and the three
+  fiscal-year EPS figures. It rides inside `data.json` (`universe`). Any company in it can be added
+  and screened at once, on any device, and every industry's comparison group comes from it.
+- `symbols.json` lists every US-listed ticker and name (stocks and funds, about 12,000) for the
+  search box. It is rebuilt weekly and loaded only when the search box is used.
+- On the Mac, adding a ticker also fetches its full detail (price history, options, earnings dates,
+  balance sheet) within seconds, and the hourly update keeps every ticker in your list current.
+- On the public page a ticker outside the starting list shows the market-file basics only. Your list
+  is saved with your trades: private, on the device where you made it, never in this repository.
 
 ## Trade workflow
 
@@ -34,6 +87,19 @@ volatility / opportunity set → fundamentals → timing → trade structure →
 decisions against limits the user sets (none are filled in) and places no orders. Market inputs: Yahoo daily prices,
 earnings dates and delayed option quotes (only derived volatilities are stored), and the Federal Reserve, FRED and BEA
 release calendars. `trade_calc.js` holds every calculation, with no page code.
+
+At the top of every idea are **ten parts** (macro call, evidence read, a reason, the market on its side, a catalyst
+inside the dates, timing "now", a structure that reaches the catalyst, expected to beat or lag both sector and market,
+size and profile, conviction). Side and reason cannot be passed over; timing ends in "put it on now" or "wait", and
+waiting ideas are listed with what would make them timely. An idea without a catalyst is recorded as an exception.
+The portfolio and the sizing step describe the **shape of the book**: both sides present, longs and shorts the right
+way round in size, pairs in one industry, one theme, and the book beside the owner's call. A position is drawn against
+the S&P 500 and its sector's fund (a stand-in for its narrow group). Only finished real trades count as a track record.
+
+**Short ideas** get two extra questions (what is behind the earnings drop, and how far along its decline the stock
+is: only the middle of a decline is worth being short) and four head-checks shown as ticks and crosses: the
+business is weakening, the stock is mid-decline, shorts can get out (days to cover), and no dividend falls due
+inside the trade.
 
 **Long and short setups.** The Fundamentals step compares each company's earnings growth, this fiscal year and next,
 with the average of its industry (every US-listed company above $3B in the same Yahoo industry, or its sector when the
@@ -48,14 +114,15 @@ Trades are private and never enter the repo or the published site. On the Mac (h
 saves them in `~/Library/Application Support/ptm-dashboard-journal/` with a second copy in
 `ptm-dashboard-journal-copy/`, the previous version, a dated copy for each day of changes (400 days, then one a month
 for good), and automatic recovery from the newest good copy. On the public page they stay in that browser.
-Public builds (`PTM_PUBLIC`) never read the journal; the Mac's own build adds unfinished journal tickers to its data.
+Public builds (`PTM_PUBLIC`) never read the journal; the Mac's own build adds your list and unfinished journal tickers to its data.
 
 ## Daily / weekly use
 
 Open **http://localhost:8742** (served permanently by the server
 LaunchAgent running `serve.py`). Data refreshes itself hourly via the
 fetch LaunchAgent, and the **↻ Refresh data** button in the top bar
-triggers an immediate re-pull + full in-place re-render (~30–90 s). Manual fallback:
+triggers an immediate re-pull + full in-place re-render (about a minute; up to four when the
+daily whole-market file is due). Everything but the market file is saved before its long download starts. Manual fallback:
 
 ```bash
 cd ptm-dashboard
@@ -77,24 +144,22 @@ re-materialize any file iCloud evicts (`brctl download`) so the automation never
 | ISM Manufacturing | New York + Philadelphia Fed surveys | stand-in: same side of 50 as ISM in 10 of 12 months, same signal in 7 of 11 |
 | ISM Services | none | no free survey tracks it closely enough; left out of the public score |
 
-ISM and Caixin/RatingDog figures are licensed and must not be published. To use them privately, put them in
-`config.local.json` (git-ignored, ignored when `PTM_PUBLIC` is set); each is used until 90 days old. If a
+ISM and Caixin/RatingDog figures are licensed and must not be published. Type ISM and consumer figures into the
+checklist rows (kept with the trade journal). For the tally, put them in `config.local.json` (git-ignored, ignored when `PTM_PUBLIC` is set); each is used until 90 days old. If a
 download fails, the last good reading is carried forward and the page says so. If the data itself is more
 than 12 hours old, the page shows a red banner.
 
 ## Customization (all in `config.json`)
 
-- `watchlist` — tickers for the stage-4 screen (sector-relative stats need ≥2 names per sector).
+- `watchlist` — the starting list, and the tickers the public page carries full detail for.
 - `weights` — per-indicator weights in the Tide Score.
-- `pegBaseline` / `pegBaselineBySector` — the PEG norm used for implied targets (framework: 1.0–1.3).
 
 ## History mode (backtesting)
 
-The **⏱ History lever** (and clicks on the Tide-history chart) rebuild stages 1–3 as of any week
-back to **January 2003** (~1,250 weekly snapshots, covering the 2007–09 financial crisis, 2011,
-2015–16, 2018, 2020 and 2022): indicator values and signals, the Tide Score, bias, divergence check,
-yield-curve shape, S&P trend and housing starts, plus a **"What happened next"** panel showing the
-S&P's forward 1/3/6/12-month returns from that date — the scoreboard for each historical bias call.
+The **⏱ History lever** replays any week back to **January 2003** (~1,250 weekly snapshots): every checklist row is
+redrawn from what was public by that date (today's revised figures, cut at that week, with approximate publication
+lags), and so are the tally, trend and housing in the drawer. **Study date** jumps to dates worth replaying, opening
+on the Friday before. Nothing can be recorded while replaying, and what followed stays hidden behind a button.
 
 Known limits of the history (an independent check on 2026-11-29 found no usable score cut-off):
 - **No predictive threshold.** Over 2003-2026 no score level beat always guessing "up" by more than one week
@@ -109,15 +174,21 @@ Known limits of the history (an independent check on 2026-11-29 found no usable 
   answering "bullish", and because FRED's window rolls, past values can shift.
 - **S&P 500 history comes from Yahoo** (`^GSPC`); FRED caps its series at 10 years.
 
-Stage 4 and the lagging strip always show current data.
+Stage 4, your call and expectations, and the lagging strip always show current data.
 
 ## Interpretation guardrails built in
 
-- Leading indicators drive bias; coincident only confirms; lagging is context — never traded on.
-- The S&P 500 is excluded from the composite; it is the **divergence detector** against it.
-- PEG targets are auto-capped at 40% growth and flagged (†) when the growth input is distorted
-  (depressed trailing EPS, hypergrowth, or sub-8% growth where PEG punishes compounders).
-- Value-trap flag: cheap vs sector **and** balance-sheet flags → verify catalysts before touching.
+- Leading indicators inform the call; coincident only confirms; lagging is context, never traded on.
+- The S&P 500 is not part of the tally; its own trend is shown beside it.
+- "Price at a PEG of 1" (next year's growth % × next year's EPS) is a what-if, not a forecast, and is
+  flagged (†) when tiny or negative earnings distort the growth figure.
+- Value-trap warning: earnings falling this year with a recovery forecast for next, in a stock already half
+  or more below its three-year high. The question it raises is whether next year's number is real.
+- A P/E premium or discount is read as what the market likes or dislikes, never as dear or cheap. What-if
+  prices (PEG of 1, "if the P/E holds", a company's own guidance at today's PEG) are never scored as evidence.
+- Lines that are this dashboard's own, not part of the investment philosophy, say so where they appear: the 2-point and 3%
+  "same as the group" bands, 5% as too little growth to call a long, 10% as too little growth for a PEG to be
+  carried into a price, and the balance-sheet pass/fail lines.
 
 Data sources: FRED keyless CSV, DBnomics (Eurostat EA20 ESI), Yahoo Finance via `yfinance`.
 Personal analytical tool — not investment advice.

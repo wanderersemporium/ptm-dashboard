@@ -1,4 +1,4 @@
-/* PTM Quant Dashboard — front-end. Renders data.json produced by fetch_data.py. */
+/* Quant Dashboard — front-end. Renders data.json produced by fetch_data.py. */
 "use strict";
 
 /* ================================ utilities ================================ */
@@ -17,6 +17,8 @@ function svgEl(tag, attrs) {
   for (const k in attrs || {}) n.setAttribute(k, attrs[k]);
   return n;
 }
+/** Whether a later script loaded. A script that failed part-way leaves its name unusable even for typeof, so this must catch. */
+const loaded = (name) => { try { return name === "TW" ? !!TW : name === "MACRO" ? !!MACRO : !!IndustryScreen; } catch (e) { return false; } };
 const isNum = (v) => typeof v === "number" && isFinite(v);
 const fmt = {
   num: (v, d = 2) => (isNum(v) ? v.toLocaleString("en-US", { maximumFractionDigits: d, minimumFractionDigits: 0 }) : "—"),
@@ -384,7 +386,7 @@ function gauge(container, score) {
     const padL = 6, padR = 6;
     const x = (v) => padL + ((v + 100) / 200) * (W - padL - padR);
     const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img" });
-    svg.setAttribute("aria-label", `Tide score ${score} on a scale from -100 (risk-off) to +100 (risk-on)`);
+    svg.setAttribute("aria-label", `Tide score ${score} on a scale from -100 (every indicator bearish) to +100 (every indicator bullish)`);
 
     const track = svgEl("rect", { x: padL, y: trackY, width: W - padL - padR, height: trackH, rx: 5 });
     track.style.fill = "var(--div-mid)";
@@ -407,7 +409,7 @@ function gauge(container, score) {
   });
 
   const zones = el("div", "gauge-zones");
-  for (const [name, pct] of [["RISK-OFF", 30], ["LEAN SHORT", 12.5], ["NEUTRAL", 15], ["LEAN LONG", 12.5], ["RISK-ON", 30]]) {
+  for (const [name, pct] of [["WELL BELOW", 30], ["BELOW", 12.5], ["NEAR ZERO", 15], ["ABOVE", 12.5], ["WELL ABOVE", 30]]) {
     const z = el("span", null, name);
     z.style.flex = `0 0 ${pct}%`;
     z.style.textAlign = "center";
@@ -565,25 +567,6 @@ function renderIndicators(data) {
   $("#indicator-table").append(tbl);
 }
 
-function renderCurve(data) {
-  const snap = data.yieldCurveSnapshot;
-  const panel = $("#curve-chart");
-  if (!snap) { panel.append(el("div", "meta", "curve snapshot unavailable")); return; }
-  const palette = ["var(--ord-3)", "var(--ord-2)", "var(--ord-1)"]; // newest darkest-emphasis
-  const series = snap.series.map((s, i) => ({
-    label: s.label, color: palette[i] || "var(--muted)", values: s.yields, dates: snap.maturities,
-  })).reverse();
-  lineChart(panel, series, {
-    height: 170, categories: snap.maturities, legend: true,
-    yFmt: (v) => fmt.fix(v, 1) + "%", yTooltipFmt: (v) => fmt.fix(v, 2) + "%",
-    ariaLabel: "Treasury yield curve today vs 6 months and 1 year ago",
-  });
-  panel.append(el("div", "meta", "An inverted front end (short yields above long) signals restrictive policy; re-steepening from inversion has historically preceded slowdowns. As of " + snap.asOf + "."));
-  tableDetails(panel, "Data table — curve snapshot",
-    ["Maturity", ...snap.series.map((s) => s.label)],
-    snap.maturities.map((m, i) => [m, ...snap.series.map((s) => isNum(s.yields[i]) ? s.yields[i].toFixed(2) + "%" : null)]));
-}
-
 function verdictBanner(verdict, text) {
   const map = {
     confirming: ["good", "✓"], contracting: ["critical", "▼"],
@@ -650,14 +633,14 @@ function renderTide(data) {
   const t = data.tide;
   const card = $("#tide-card");
   const tr = el("div", "card-title-row");
-  tr.append(el("h3", null, "Composite Tide Score — weighted leading indicators"));
+  tr.append(el("h3", null, "Tide Score — this dashboard’s tally of the leading indicators"));
   card.append(tr);
 
   const noData = !isNum(t.score);
   const hero = el("div", "tide-hero");
   hero.append(el("span", "tide-score", noData ? "—" : fmt.signed(t.score, 1)));
   const bias = el("span", "tide-bias", t.bias);
-  bias.style.color = noData ? "var(--serious)" : t.score >= 15 ? "var(--delta-good)" : t.score <= -15 ? "var(--critical)" : "var(--ink-2)";
+  bias.style.color = noData ? "var(--serious)" : "var(--ink-2)";
   hero.append(bias);
   card.append(hero);
 
@@ -671,8 +654,8 @@ function renderTide(data) {
 
   // backtest scoreboard: forward S&P returns from the viewed date
   if (t._fwd) {
-    const p = el("div", "fwd-panel");
-    p.append(el("div", "tile-label", "What happened next — S&P 500 from " + t._fwdDate));
+    const p = el("details", "fwd-panel");
+    p.append(el("summary", "tile-label", "Reveal what followed: S&P 500 from " + t._fwdDate));
     const rowEl = el("div", "fwd-returns");
     [["+1 month", t._fwd[0]], ["+3 months", t._fwd[1]], ["+6 months", t._fwd[2]], ["+12 months", t._fwd[3]]].forEach(([k, v]) => {
       const fr = el("div", "fr");
@@ -681,7 +664,7 @@ function renderTide(data) {
       rowEl.append(fr);
     });
     p.append(rowEl);
-    p.append(el("div", "meta", "Index price return after this date — the scoreboard for the bias call above. “—” means that horizon hasn't happened yet."));
+    p.append(el("div", "meta", "Index price return after this date. “—” means that horizon hasn't happened yet. Over the whole history no score level predicted these returns."));
     card.append(p);
   }
 
@@ -695,9 +678,63 @@ function renderTide(data) {
 
   // topbar chip
   const chip = $("#topbar-bias");
-  chip.textContent = (t._fwd ? "⏱ " + t._fwdDate + " · " : "") +
-    (noData ? "Tide — · NO DATA" : `Tide ${fmt.signed(t.score, 0)} · ${t.bias}`);
-  chip.style.borderColor = noData ? "var(--serious)" : t.score >= 15 ? "var(--good)" : t.score <= -15 ? "var(--critical)" : "var(--border)";
+  chip.textContent = t._fwd ? "⏱ Replaying " + t._fwdDate : "";
+  chip.style.borderColor = "var(--border)";
+}
+
+/* The bias itself is a judgment call, recorded with its date; the tally only informs it. */
+function renderCall(data) {
+  const card = $("#call-card");
+  if (!card || !loaded("TW") || !TW.call) return;
+  const keep = card.querySelector("input") ? card.querySelector("input").value : "", had = document.activeElement && card.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+  card.replaceChildren();
+  const tr = el("div", "card-title-row");
+  tr.append(el("h3", null, "Your macro call"), el("span", "src-badge", "PRIVATE · SAVED WITH YOUR TRADES"));
+  card.append(tr);
+  const cur = TW.call();
+  const row = el("div", "call-row");
+  const group = el("div", "tw-choice call-choice");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Your portfolio bias");
+  const note = document.createElement("input");
+  note.type = "text"; note.maxLength = 400; note.placeholder = "Why, in a line (optional)"; note.value = keep;
+  note.setAttribute("aria-label", "Why, in a line");
+  for (const [v, label] of Object.entries(TW.CALLS)) {
+    const b = el("button", "ghost-btn", (v === "long" ? "▲ " : v === "short" ? "▼ " : "◆ ") + label);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(!!cur && cur.v === v));
+    b.addEventListener("click", () => { if (!TW.settled()) return; const why = note.value; note.value = ""; TW.setCall(v, why); });
+    group.append(b);
+  }
+  row.append(group, note);
+  card.append(row);
+  const run = TW.callRun(), days = run ? run.days : null;
+  const state = el("p", "call-state");
+  if (cur) {
+    state.append(el("strong", null, TW.CALLS[cur.v]), document.createTextNode(` since ${run.since}` + (run.note ? `: ${run.note}` : "") + ". "));
+    state.append(el("span", days > 7 ? "call-due" : "meta", days > 7 ? `Last reviewed ${days} days ago; the macro read is a weekly job. Press your call again to confirm it, or change it.` : days === 0 ? "Reviewed today." : `Reviewed ${days} day${days === 1 ? "" : "s"} ago.`));
+  } else state.append(document.createTextNode("No call recorded yet. Read the indicators above, then choose. Whatever the lean, both longs and shorts are still looked for."));
+  card.append(state);
+  card.append(el("p", "meta", "A lean, never all one way. Neutral still holds positions, only with no directional bet, and is a normal choice while waiting for a suspected turn to be confirmed. The lean changes how many ideas turn up on each side (good shorts are scarcer while growth is positive), not the type of stock looked for."));
+  const log = TW.calls().slice(-8);
+  if (log.length > 1 || (log.length === 1 && cur)) {
+    const strip = el("div", "call-log");
+    strip.setAttribute("aria-label", "Your recent calls");
+    log.forEach((c, i) => {
+      const chip = el("span", "call-chip " + c.v, `${c.d.slice(5)} ${c.v === "long" ? "▲" : c.v === "short" ? "▼" : "◆"}`);
+      chip.title = `${c.d}: ${TW.CALLS[c.v]}${c.note ? " — " + c.note : ""}${c.view && loaded("MACRO") && MC.situation(c.view) ? ` (situation ${MC.situation(c.view)})` : ""}`;
+      strip.append(chip);
+      if (i === log.length - 1) { const u = el("button", "ghost-btn call-undo", "Undo last"); u.type = "button"; u.title = "Remove the most recent entry"; u.addEventListener("click", () => { if (TW.settled()) TW.withdrawCall(c.u); }); strip.append(u); }
+    });
+    card.append(strip);
+  }
+  // the top bar carries your call, not the tally
+  if (!CURRENT_HIST && CURRENT_HIST !== 0) {
+    const chip = $("#topbar-bias");
+    chip.textContent = run ? `Your call: ${TW.CALLS[run.v]} · ${days === 0 ? "today" : days + (days === 1 ? " day" : " days")}` : "No macro call recorded";
+    chip.style.borderColor = run && days > 7 ? "var(--serious)" : "var(--border)";
+  }
+  if (had) { const n = card.querySelector("input"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
 }
 
 function renderSpx(data) {
@@ -897,35 +934,58 @@ function renderLagging(data) {
 }
 
 /* ------------------------------ stage 4: screen ------------------------------ */
+// Your list, with growth measured from each company's last reported fiscal year and compared
+// with every US-listed company over $3B in the same industry. Rows come from the trade
+// workflow's own calculations (TW.research), so both views always agree.
 
-const screenState = { sortKey: "impliedUpsidePct", sortDir: -1, sector: "", selected: null };
+const screenState = { sortKey: "fit", sortDir: 1, sector: "", selected: null, search: null };
 
+const growthTxt = (v) => fmt.signed(v, Math.abs(v) < 10 ? 1 : 0, "%");
 const COLS = [
   { key: "ticker", label: "Ticker", txt: true },
-  { key: "sector", label: "Sector", txt: true },
+  { key: "industry", label: "Group", txt: true, title: "The group each company is compared with: its industry, or its sector when the industry is small" },
+  { key: "cap", label: "Size", fmt: (v) => fmt.cap(v), title: "Market value" },
   { key: "price", label: "Price", fmt: (v) => fmt.money(v) },
-  { key: "forwardPE", label: "Fwd P/E", fmt: (v) => fmt.fix(v, 1) },
-  { key: "fwdPeVsSectorPct", label: "vs Sector", fmt: (v) => fmt.signed(v, 0, "%"), signed: true, invert: true },
-  { key: "pegRatio", label: "PEG", fmt: (v) => fmt.fix(v, 2) },
-  { key: "peF1", label: "PE F1", fmt: (v) => fmt.fix(v, 1) },
-  { key: "pegF1", label: "PEG F1", fmt: (v) => fmt.fix(v, 2) },
-  { key: "pegF2", label: "PEG F2", fmt: (v) => fmt.fix(v, 2) },
-  { key: "evToEbitda", label: "EV/EBITDA", fmt: (v) => fmt.fix(v, 1) },
-  { key: "growthDefaultPct", label: "EPS Gr %", fmt: (v) => fmt.signed(v, 1), signed: true },
-  { key: "impliedTarget", label: "PEG Target", fmt: (v) => fmt.money(v) },
-  { key: "impliedUpsidePct", label: "Upside", fmt: (v) => fmt.signed(v, 1, "%"), signed: true },
+  { key: "pe1", label: "P/E FY1", fmt: (v) => fmt.fix(v, 1), sub: "peRel", subFmt: (v) => fmt.signed(v, 0, "% vs group"), title: "Price ÷ expected EPS for the fiscal year in progress, and its premium or discount to the group average. Sorted high to low, this shows what the market pays most for." },
+  { key: "g1", label: "Growth FY1", fmt: growthTxt, signed: true, sub: "g1Rel", subFmt: (v) => fmt.signed(v, 0, " pts vs group"), title: "Expected EPS growth this fiscal year, measured from the last reported year, and the gap to the group's average growth" },
+  { key: "g2", label: "Growth FY2", fmt: growthTxt, signed: true, sub: "g2Rel", subFmt: (v) => fmt.signed(v, 0, " pts vs group"), title: "Expected EPS growth next fiscal year, and the gap to the group's average growth" },
+  { key: "pe2", label: "P/E FY2", fmt: (v) => fmt.fix(v, 1), sub: "pe2Rel", subFmt: (v) => fmt.signed(v, 0, "% vs group"), title: "Price ÷ expected EPS for next fiscal year" },
+  { key: "peg1", label: "PEG FY1", fmt: (v) => fmt.fix(v, 2), title: "P/E ÷ growth %, this fiscal year" },
+  { key: "peg2", label: "PEG FY2", fmt: (v) => fmt.fix(v, 2), title: "P/E ÷ growth %, next fiscal year" },
+  { key: "pegUp", label: "At PEG 1, FY2", fmt: (v, r) => `${fmt.money(r.pegP)} (${fmt.signed(v, 0, "%")})`, title: "Next year's growth % × next year's EPS: the price if the market pays a PEG of 1 for that growth. A what-if, not a forecast." },
+  { key: "fit", label: "Growth profile", txt: true, title: "Which growth profile the numbers match: a long looks for growth ahead of its group in both years; a short for growth that turns down while the group does not. Sorted this way, ties go to the bigger P/E premium." },
   { key: "flags", label: "Health", txt: true },
   { key: "spark", label: "1Y", txt: true },
+  { key: "x", label: "", txt: true },
 ];
+const FIT_ORDER = { long: 0, weak: 1, turn: 2, none: 3, short: 4 };
+const FIT_LABEL = { long: "Growth fits a long", short: "Growth fits a short", turn: "Turnaround", weak: "Ahead of a weak group", none: "Neither" };
+
+function screenRows() {
+  return loaded("TW") && TW.research ? TW.research() : [];
+}
 
 function renderScreen(data) {
-  const sectors = [...new Set(data.stocks.map((s) => s.sector))].sort();
+  const slot = $("#screen-search");
+  if (slot && !screenState.search && loaded("TW") && TW.searchBox) {
+    screenState.search = TW.searchBox((raw) => { const r = TW.addTicker(raw); $("#screen-note").textContent = r.msg || ""; }, "Add any ticker");
+    slot.replaceChildren(screenState.search.node);
+  }
+  const isc = $("#industry-screen");
+  if (isc && !screenState.industry && loaded("IndustryScreen") && loaded("TW") && TW.universe) {
+    screenState.industry = true;
+    IndustryScreen.mount(isc, { universe: TW.universe, group: TW.groupFor, groupSet: TW.groupSet, setGroup: TW.setGroup, inList: TW.inList,
+      add: (sym) => { const r = TW.addTicker(sym); $("#screen-note").textContent = r.msg || ""; },
+      firstIndustry: (big) => { const first = screenRows().find((r) => r.industry && r.equity && (!big || big.includes(r.industry))); return first ? first.industry : ""; } });
+  } else if (isc && screenState.industry) IndustryScreen.refresh();
+  const all = screenRows();
+  const sectors = [...new Set(all.map((s) => s.sector).filter(Boolean))].sort();
   const sel = $("#sector-filter");
   if (!sectors.includes(screenState.sector)) screenState.sector = "";
   sel.replaceChildren();
-  const all = el("option", null, "All sectors");
-  all.value = "";
-  sel.append(all);
+  const any = el("option", null, "All sectors");
+  any.value = "";
+  sel.append(any);
   for (const s of sectors) {
     const o = el("option", null, s);
     o.value = s;
@@ -933,25 +993,31 @@ function renderScreen(data) {
   }
   sel.value = screenState.sector;
   sel.onchange = () => { screenState.sector = sel.value; drawTable(data); };
-  screenState.selected = null;
+  const open = screenState.selected ? all.find((r) => r.ticker === screenState.selected) : null;
+  if (screenState.selected && !open) { screenState.selected = null; $("#stock-detail").hidden = true; }
+  else if (open && !$("#stock-detail").hidden && screenState.detailState !== detailState(open)) renderDetail(data, open, true);   // its detail arrived, or a fetch failed
   drawTable(data);
 }
 
 function drawTable(data) {
   const tblEl = $("#stock-table");
   tblEl.replaceChildren();
-  const rows = data.stocks.filter((s) => !screenState.sector || s.sector === screenState.sector);
-  $("#screen-meta").textContent = `${rows.length} of ${data.stocks.length} names · PEG baselines per sector (config.json) · click a row for the calculator`;
+  const all = screenRows();
+  const rows = all.filter((s) => !screenState.sector || s.sector === screenState.sector);
+  $("#screen-meta").textContent = all.length
+    ? `${rows.length} of ${all.length} in your list · growth from the last reported fiscal year · groups: US-listed companies over $3B in the same industry · click a row for the detail`
+    : "Your list is empty. Search for any ticker or company name to add it.";
 
   const { sortKey, sortDir } = screenState;
+  const val = (r) => (sortKey === "flags" ? (r.flags ? r.flags.length : null) : sortKey === "fit" ? (r.fit ? FIT_ORDER[r.fit] : null) : r[sortKey]);
   rows.sort((a, b) => {
-    let av = a[sortKey], bv = b[sortKey];
-    if (sortKey === "flags") { av = a.balanceSheetFlags.length; bv = b.balanceSheetFlags.length; }
+    const av = val(a), bv = val(b);
     if (typeof av === "string" && typeof bv === "string") return sortDir * av.localeCompare(bv);
     const an = isNum(av), bn = isNum(bv);
     if (!an && !bn) return 0;   // missing values sort last, stably, regardless of direction
     if (!an) return 1;
     if (!bn) return -1;
+    if (sortKey === "fit" && av === bv) { const n = (r) => (r.peOk ? 1 : 0) + (r.sizeOk ? 1 : 0); return n(b) - n(a) || (isNum(b.peRel) ? b.peRel : -1e9) - (isNum(a.peRel) ? a.peRel : -1e9); }
     return sortDir * (av - bv);
   });
 
@@ -959,11 +1025,12 @@ function drawTable(data) {
   const hr = el("tr");
   for (const col of COLS) {
     const th = el("th", col.txt ? "txt" : null, col.label + (screenState.sortKey === col.key ? (screenState.sortDir < 0 ? " ↓" : " ↑") : ""));
+    if (col.title) th.title = col.title;
     if (screenState.sortKey === col.key) {
       th.classList.add("sorted");
       th.setAttribute("aria-sort", screenState.sortDir < 0 ? "descending" : "ascending");
     }
-    if (col.key !== "spark") {
+    if (col.key !== "spark" && col.key !== "x") {
       const doSort = () => {
         if (screenState.sortKey === col.key) screenState.sortDir *= -1;
         else { screenState.sortKey = col.key; screenState.sortDir = col.txt ? 1 : -1; }
@@ -986,22 +1053,46 @@ function drawTable(data) {
 
     const tdT = el("td", "txt");
     tdT.append(el("span", "tk", s.ticker), document.createTextNode(" "), el("span", "tk-name", s.name));
+    if (s.lite) {
+      const why = s.busy ? "loading detail…" : s.failed ? "detail did not load" : !s.hasData ? "no data on this page" : "basics only";
+      const chip = el("span", "tw-chip", why);
+      chip.title = s.busy ? "Price history, balance sheet and earnings dates are being fetched." : s.failed ? String(s.failed) : TW.canLookup() ? "Open the row and use Load detail to fetch the rest." : "Price history and balance-sheet detail for names outside the starting list load on the Mac copy of this dashboard.";
+      tdT.append(document.createTextNode(" "), chip);
+    }
     tr.append(tdT);
-    tr.append(el("td", "txt", s.sector));
-    for (const col of COLS.slice(2, COLS.length - 2)) {
+    const tdG = el("td", "txt", s.equity ? s.industry || "—" : "Fund");
+    if (s.sector) tdG.title = s.sector + (s.group ? ` · compared with ${s.group.n} companies in ${s.group.label}` : "");
+    tr.append(tdG);
+    for (const col of COLS.slice(2, COLS.length - 4)) {
       const v = s[col.key];
-      let txt = col.fmt(v);
-      const flagged = (col.key === "impliedTarget" || col.key === "impliedUpsidePct") && s.pegNotes && s.pegNotes.length;
-      if (flagged) txt += " †";
-      const td = el("td", null, txt);
-      if (flagged) td.title = s.pegNotes.join("\n");
-      if (col.signed && isNum(v)) td.classList.add((col.invert ? v < 0 : v > 0) ? "pos" : "neg");
+      const odd = s.small && isNum(v) && /^(g1|g2|peg1|peg2|pegUp)$/.test(col.key);
+      const td = el("td", null, isNum(v) ? col.fmt(v, s) + (odd ? " †" : "") : "—");
+      if (odd) td.title = "Tiny or negative earnings, or a rebound after a fall, make these growth figures a poor guide here.";
+      if (col.signed && isNum(v)) td.classList.add(v > 0 ? "pos" : v < 0 ? "neg" : "flat");
+      if (col.sub && isNum(v) && isNum(s[col.sub])) td.append(el("div", "cell-sub", col.subFmt(s[col.sub])));
+      if (col.key === "cap" && s.capClass) td.append(el("div", "cell-sub", s.capClass + " cap"));
       tr.append(td);
     }
+    const tdP = el("td", "txt");
+    if (s.fit) {
+      const f = el("span", "fit-chip fit-" + s.fit, FIT_LABEL[s.fit]);
+      tdP.append(f, el("div", "cell-sub", s.fitText));
+      if (s.fit === "long" || s.fit === "short") {
+        // growth is one of three tests: what the market pays against the group, and size, sit beside it
+        const mk = (ok, yes, no) => (ok === null ? "" : (ok ? "✓ " : "✗ ") + (ok ? yes : no));
+        const side = s.fit === "long", bits = [mk(s.peOk, side ? "P/E premium both years" : "P/E discount both years", side ? "no P/E premium in both years" : "no P/E discount in both years"), mk(s.sizeOk, side ? "$3–10B" : "$20B or more", side ? "outside $3–10B" : "under $20B")].filter(Boolean);
+        if (bits.length) tdP.append(el("div", "cell-sub", bits.join(" · ")));
+      }
+      if (s.trap) { const w = el("div", "cell-sub", `⚠ value-trap risk: fell as much as ${Math.abs(s.fall).toFixed(0)}%`); w.style.color = "var(--serious)"; w.title = "A recovery is forecast in a stock that has already halved: the question is whether next year's number is real."; tdP.append(w); }
+    } else tdP.textContent = s.cur ? `estimates in ${s.cur}` : "—";
+    tr.append(tdP);
+
     const tdF = el("td", "txt");
-    if (s.valueTrapRisk) { const f = el("span", "flag-dot", "⚠ value trap? "); f.style.color = "var(--serious)"; f.title = "Cheap vs sector with balance-sheet flags"; tdF.append(f); }
-    if (s.balanceSheetFlags.length) { const f = el("span", "flag-dot", `▲ ${s.balanceSheetFlags.length} flag${s.balanceSheetFlags.length > 1 ? "s" : ""}`); f.style.color = "var(--critical)"; f.title = s.balanceSheetFlags.join("\n"); tdF.append(f); }
-    if (!s.valueTrapRisk && !s.balanceSheetFlags.length) { const f = el("span", "flag-dot", "✓ clean"); f.style.color = "var(--delta-good)"; tdF.append(f); }
+    if (!s.flags) tdF.textContent = "—";
+    else {
+      if (s.flags.length) { const f = el("span", "flag-dot", `▲ ${s.flags.length} flag${s.flags.length > 1 ? "s" : ""}`); f.style.color = "var(--critical)"; f.title = s.flags.join("\n"); tdF.append(f); }
+      if (!s.flags.length) { const f = el("span", "flag-dot", "✓ clean"); f.style.color = "var(--delta-good)"; tdF.append(f); }
+    }
     tr.append(tdF);
 
     const tdS = el("td", "spark-cell");
@@ -1015,11 +1106,20 @@ function drawTable(data) {
     }
     tr.append(tdS);
 
+    const tdX = el("td", "txt");
+    const x = el("button", "ghost-btn tw-x", "✕");
+    x.type = "button";
+    x.title = "Remove from your list";
+    x.setAttribute("aria-label", `Remove ${s.ticker} from your list`);
+    x.addEventListener("click", (ev) => { ev.stopPropagation(); if (TW.settled()) TW.removeTicker(s.ticker); });
+    tdX.append(x);
+    tr.append(tdX);
+
     const open = () => { screenState.selected = s.ticker; drawTable(data); renderDetail(data, s); };
     tr.tabIndex = 0;
-    tr.setAttribute("aria-label", `Open ${s.ticker} detail and target-price calculator`);
+    tr.setAttribute("aria-label", `Open ${s.ticker} detail and price calculator`);
     tr.addEventListener("click", open);
-    tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
+    tr.addEventListener("keydown", (ev) => { if (ev.target === tr && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); open(); } });
     tb.append(tr);
   }
   tblEl.append(tb);
@@ -1031,169 +1131,184 @@ function kvRow(k, v, cls) {
   return r;
 }
 
-function renderDetail(data, s) {
+const detailState = (r) => [r.lite, r.busy, !!r.failed, r.hasData, ...(r.group ? [r.group.label, r.group.n, r.group.use, r.group.g1, r.group.pe1] : [])].join();
+function renderDetail(data, r, quiet) {
   const card = $("#stock-detail");
+  // figures typed into this company's calculator outlive a redraw of the same panel
+  const typed = !card.hidden && card.dataset.ticker === r.ticker && card.dataset.typed === "1" ? [...card.querySelectorAll(".calc input")].map((i) => i.value) : null;
+  card.dataset.ticker = r.ticker; delete card.dataset.typed;
   card.hidden = false;
   card.replaceChildren();
+  screenState.detailState = detailState(r);
+  const s = r.st || {}, g = r.group;
 
   const h = el("div", "detail-h");
   const left = el("div");
-  left.append(el("span", "big", `${s.ticker} — ${s.name}`));
-  left.append(el("div", "meta", `${s.sector}${s.industry ? " · " + s.industry : ""} · ${fmt.cap(s.marketCap)} · β ${fmt.fix(s.beta, 2)}`));
+  left.append(el("span", "big", `${r.ticker} — ${r.name}`));
+  left.append(el("div", "meta", [r.sector, r.industry, isNum(r.cap) ? fmt.cap(r.cap) + (r.capClass ? ` (${r.capClass} cap)` : "") : null, isNum(s.beta) ? "β " + fmt.fix(s.beta, 2) : null].filter(Boolean).join(" · ")));
   h.append(left);
-  h.append(el("span", "ind-value", fmt.money(s.price)));
+  const acts = el("div", "detail-acts");
+  acts.append(el("span", "ind-value", fmt.money(r.price)));
+  const mk = (label, fn) => { const b = el("button", "ghost-btn", label); b.type = "button"; b.addEventListener("click", fn); return b; };
+  if (r.lite && TW.canLookup() && !r.busy) acts.append(mk(r.failed ? "Try loading detail again" : "Load detail", () => TW.loadDetail(r.ticker)));
+  if (r.busy) acts.append(el("span", "meta", "loading detail…"));
+  else if (r.lite && r.failed) acts.append(el("span", "meta", String(r.failed)));
+  acts.append(mk("Work this idea in the trade workflow", () => TW.startIdea(r.ticker)));
+  h.append(acts);
   card.append(h);
 
   const grid = el("div", "detail-grid");
 
-  // --- left: price history + analyst context
+  // --- left: price history, analyst context, the estimates grid
   const cLeft = el("div");
-  if (s.spark) {
-    lineChart(cLeft, [{ label: s.ticker + " weekly close", color: "var(--series-1)", dates: s.spark.dates, values: s.spark.values }],
-      { height: 150, areaWash: true, yFmt: (v) => fmt.num(v, 0), ariaLabel: s.ticker + " one-year price history" });
+  if (r.spark) {
+    lineChart(cLeft, [{ label: r.ticker + " close", color: "var(--series-1)", dates: r.spark.dates, values: r.spark.values }],
+      { height: 150, areaWash: true, yFmt: (v) => fmt.num(v, 0), ariaLabel: r.ticker + " one-year price history" });
   }
-  cLeft.append(kvRow("Street mean target", fmt.money(s.analystTarget) + (isNum(s.analystCount) ? ` (${s.analystCount} analysts)` : "")));
-  if (s.recommendation) cLeft.append(kvRow("Street view", s.recommendation.replace(/_/g, " ")));
+  if (r.target && isNum(r.target.mean)) cLeft.append(kvRow("Analysts' average target", fmt.money(r.target.mean) + (r.target.n ? ` (${r.target.n} analysts)` : "")));
 
-  // Forward-year estimate grid (EPS / EG / PE / PEG × FY1–FY3), quant-comps style
-  const f = s.fwd || {};
-  if (f.epsFy1 != null || f.epsFy2 != null) {
-    cLeft.append(el("div", "tile-label fwd-title", "Forward estimates (Yahoo consensus)"));
+  if (isNum(r.e1)) {
+    const g3 = isNum(r.ltg) ? r.ltg : r.g2, e3 = isNum(r.e2) && r.e2 > 0 && isNum(g3) && !r.flip ? r.e2 * (1 + g3 / 100) : null;
+    const pe3 = !r.cur && isNum(e3) && e3 > 0 && isNum(r.price) ? r.price / e3 : null, peg3 = isNum(pe3) && isNum(g3) && g3 > 0 ? pe3 / g3 : null;
+    cLeft.append(el("div", "tile-label fwd-title", "Earnings estimates by fiscal year (analyst averages)"));
     const ft = el("table", "fwd-table");
     const th = el("thead");
     const hr0 = el("tr");
-    ["", "FY1", "FY2", "FY3"].forEach((h, i) => hr0.append(el("th", i === 0 ? "txt" : null, h)));
+    ["", "FY0 last year", "FY1 this year", "FY2 next year", "FY3 extended"].forEach((t, i) => hr0.append(el("th", i === 0 ? "txt" : null, t)));
     th.append(hr0);
     ft.append(th);
     const tb = el("tbody");
-    const rows = [
-      ["EPS", f.epsFy1, f.epsFy2, f.epsFy3, (v) => fmt.fix(v, 2)],
-      ["EG %", f.egF1Pct, f.egF2Pct, f.egF3Pct, (v) => fmt.signed(v, 1)],
-      ["P/E", f.peF1, f.peF2, f.peF3, (v) => fmt.fix(v, 1)],
-      ["PEG", f.pegF1, f.pegF2, f.pegF3, (v) => fmt.fix(v, 2)],
+    const money = (v) => (isNum(v) ? (r.cur ? "" : "$") + v.toFixed(2) : "—"), gr = (v) => (isNum(v) ? growthTxt(v) : "—"), x1 = (v) => fmt.fix(v, 1), x2 = (v) => fmt.fix(v, 2);
+    const lines = [
+      ["EPS" + (r.cur ? ` (${r.cur})` : ""), [r.e0, r.e1, r.e2, e3], money],
+      ["Growth", [null, r.g1, r.g2, isNum(e3) ? g3 : null], gr],
+      ["Group growth", [null, g && g.g1, g && g.g2, null], gr, true],
+      ["P/E", [null, r.pe1, r.pe2, pe3], x1],
+      ["Group P/E", [null, g && g.pe1, g && g.pe2, null], x1, true],
+      ["PEG", [null, r.peg1, r.peg2, peg3], x2],
+      ["Group PEG", [null, g && g.peg1, g && g.peg2, null], x2, true],
     ];
-    for (const [label, v1, v2, v3, fmtFn] of rows) {
-      const tr = el("tr");
+    for (const [label, vals, f, dim] of lines) {
+      if (dim && !g) continue;
+      const tr = el("tr", dim ? "dim" : null);
       tr.style.cursor = "default";
-      tr.append(el("td", "txt", label), el("td", null, fmtFn(v1)), el("td", null, fmtFn(v2)), el("td", null, fmtFn(v3)));
+      tr.append(el("td", "txt", label), ...vals.map((v) => el("td", null, v === null || v === undefined ? "" : f(v))));
       tb.append(tr);
     }
     ft.append(tb);
     cLeft.append(ft);
     const bits = [];
-    if (f.epsFy0 != null) bits.push(`FY0 (TTM) EPS ${fmt.fix(f.epsFy0, 2)}`);
-    if (isNum(f.analysts)) bits.push(`${f.analysts} analysts`);
-    bits.push(`FY3 = FY2 grown at ${f.egF3Source || "F2 growth"}`);
+    if (r.fye) bits.push(`FY0 ended ${r.fye} (analysts' adjusted figure)`);
+    if (r.fy) bits.push(r.fy.ended ? "FY1 has ended and awaits its report" : `${r.fy.months} of 12 months of FY1 gone`);
+    if (isNum(r.analysts) && r.analysts) bits.push(`${r.analysts} analysts`);
+    if (g) bits.push(`group: ${g.n} companies in ${g.label}`);
+    bits.push(`FY3 is not a forecast: FY2 grown at ${isNum(r.ltg) ? "the analysts' long-term rate" : "FY2's rate (no long-term rate published)"}`);
+    if (r.cur) bits.push(`estimates are in ${r.cur}, so P/E is not shown`);
     cLeft.append(el("div", "meta", bits.join(" · ")));
+  } else if (r.equity) cLeft.append(el("p", "meta", r.hasData ? "Growth cannot be measured for this company here: it needs both last year’s EPS on the analysts’ basis and their estimate for this year." : "No market data for this ticker on this page."));
+  else cLeft.append(el("p", "meta", "A fund has no earnings, estimates or balance sheet of its own, so the company checks do not apply."));
+  if (r.guide) {
+    const row = kvRow("Company guidance, read by a program" + (r.guide.filed ? ` (release filed ${r.guide.filed})` : ""), r.guide.text);
+    if (r.guide.url) { const a = el("a", null, "source"); a.href = r.guide.url; a.target = "_blank"; a.rel = "noopener noreferrer"; row.querySelector(".k").append(document.createTextNode(" · "), a); }
+    cLeft.append(row);
   }
-  cLeft.append(kvRow("Revenue growth (YoY)", fmt.signed(s.revenueGrowthPct, 1, "%")));
-  cLeft.append(kvRow("Gross / Op margin", `${fmt.fix(s.grossMarginPct, 1)}% / ${fmt.fix(s.operatingMarginPct, 1)}%`));
-  cLeft.append(kvRow("ROE", fmt.fix(s.roePct, 1) + "%"));
-  cLeft.append(kvRow("Free cash flow", fmt.cap(s.fcf)));
+  if (isNum(s.revenueGrowthPct)) cLeft.append(kvRow("Revenue growth (YoY)", fmt.signed(s.revenueGrowthPct, 1, "%")));
+  if (isNum(s.grossMarginPct) || isNum(s.operatingMarginPct)) cLeft.append(kvRow("Gross / Op margin", `${fmt.fix(s.grossMarginPct, 1)}% / ${fmt.fix(s.operatingMarginPct, 1)}%`));
+  if (isNum(s.roePct)) cLeft.append(kvRow("ROE", fmt.fix(s.roePct, 1) + "%"));
+  if (isNum(s.fcf)) cLeft.append(kvRow("Free cash flow", fmt.cap(s.fcf)));
   grid.append(cLeft);
 
-  // --- middle: valuation vs sector + balance sheet
+  if (!r.equity) { grid.append(cLeft); card.append(grid); if (!quiet) card.scrollIntoView({ behavior: "smooth", block: "nearest" }); return; }
+  // --- middle: where it sits against its group, and balance-sheet health
   const cMid = el("div");
-  cMid.append(el("h4", null, ""));
-  const secMeta = data.sectorMeta[s.sector] || {};
-  cMid.append(kvRow("Trailing P/E", fmt.fix(s.trailingPE, 1)));
-  cMid.append(kvRow("Forward P/E", fmt.fix(s.forwardPE, 1)));
-  cMid.append(kvRow(`Sector median fwd P/E (${secMeta.count || 0} names)`, fmt.fix(secMeta.medianForwardPE, 1)));
-  cMid.append(kvRow("Premium/discount to sector", fmt.signed(s.fwdPeVsSectorPct, 0, "%"), isNum(s.fwdPeVsSectorPct) ? (s.fwdPeVsSectorPct > 0 ? "fail" : "pass") : null));
-  cMid.append(kvRow("PEG (trailing)", fmt.fix(s.pegRatio, 2)));
-  cMid.append(kvRow("EV / EBITDA", fmt.fix(s.evToEbitda, 1)));
+  cMid.append(el("div", "tile-label", g ? `Against its group (${g.n} in ${g.label})` : "Against its group"));
+  if (r.fit) cMid.append(kvRow("Growth profile", (r.fit === "long" ? "Fits a long: " : r.fit === "short" ? "Fits a short: " : r.fit === "weak" ? "Ahead of a weak group: " : "") + r.fitText));
+  if (r.trap) {
+    const w = el("div", "kv");
+    w.append(el("span", "k", `⚠ Value-trap risk: a recovery is forecast in a stock that fell as much as ${Math.abs(r.fall).toFixed(0)}% from its three-year high${isNum(r.drop) ? ` (${Math.abs(r.drop).toFixed(0)}% below it now)` : ""}. The question is whether next year's number is real.`));
+    cMid.append(w);
+  }
+  cMid.append(kvRow("P/E this year vs group", `${fmt.fix(r.pe1, 1)} vs ${fmt.fix(g && g.pe1, 1)}` + (isNum(r.peRel) ? ` (${fmt.signed(r.peRel, 0, "%")})` : "")));
+  cMid.append(kvRow("P/E next year vs group", `${fmt.fix(r.pe2, 1)} vs ${fmt.fix(g && g.pe2, 1)}` + (isNum(r.pe2Rel) ? ` (${fmt.signed(r.pe2Rel, 0, "%")})` : "")));
+  if (isNum(r.pe1) && isNum(r.pe2)) cMid.append(kvRow("Its own P/E, this year → next", `${fmt.fix(r.pe1, 1)} → ${fmt.fix(r.pe2, 1)} (${r.pe2 < r.pe1 ? "falling: earnings rising" : r.pe2 > r.pe1 ? "rising: earnings falling" : "flat"})`));
+  if (isNum(r.hold) && isNum(r.price)) cMid.append(kvRow("Price if this year's P/E holds next year", `${fmt.money(r.hold)} (${fmt.signed((r.hold / r.price - 1) * 100, 0, "%")})`));
+  cMid.append(kvRow("Growth this year vs group", `${isNum(r.g1) ? growthTxt(r.g1) : "—"} vs ${isNum(g && g.g1) ? growthTxt(g.g1) : "—"}`));
+  cMid.append(kvRow("Growth next year vs group", `${isNum(r.g2) ? growthTxt(r.g2) : "—"} vs ${isNum(g && g.g2) ? growthTxt(g.g2) : "—"}`));
+  if (isNum(s.evToEbit) || isNum(s.evToEbitda)) cMid.append(kvRow(`EV / EBIT (year to ${s.evToEbitYear || "its last report"}) · EV / EBITDA (last 12 months)`, `${fmt.fix(s.evToEbit, 1)} · ${fmt.fix(s.evToEbitda, 1)}`));
   cMid.append(el("div", "tile-label", " "));
-  cMid.append(el("div", "tile-label", "Balance-sheet health (screen pre-filter)"));
-  cMid.append(kvRow("Interest coverage", isNum(s.interestCoverage) ? s.interestCoverage + "×" : "n/a (negligible debt cost or not reported)",
-    isNum(s.interestCoverage) ? (s.interestCoverage >= 5 ? "pass" : s.interestCoverage >= 3 ? null : "fail") : null));
-  cMid.append(kvRow("Debt / Equity", isNum(s.debtToEquity) ? fmt.fix(s.debtToEquity, 0) + "%" : "—",
-    isNum(s.debtToEquity) ? (s.debtToEquity <= 100 ? "pass" : s.debtToEquity <= 200 ? null : "fail") : null));
-  cMid.append(kvRow("Current ratio", fmt.fix(s.currentRatio, 2),
-    isNum(s.currentRatio) ? (s.currentRatio >= 1.5 ? "pass" : s.currentRatio >= 1 ? null : "fail") : null));
-  for (const f of s.balanceSheetFlags) {
-    const w = el("div", "kv");
-    w.append(el("span", "k", "⚠ " + f));
-    cMid.append(w);
-  }
-  if (s.valueTrapRisk) {
-    const w = el("div", "kv");
-    w.append(el("span", "k", "⚠ Trades cheap vs sector with balance-sheet flags — classic value-trap profile. Verify turnaround catalysts before touching."));
-    cMid.append(w);
-  }
+  cMid.append(el("div", "tile-label", "Balance-sheet health (a later check; the pass and fail lines are this dashboard’s own)"));
+  if (r.flags) {
+    cMid.append(kvRow("Interest coverage", isNum(s.interestCoverage) ? s.interestCoverage + "×" : "n/a (negligible debt cost or not reported)",
+      isNum(s.interestCoverage) ? (s.interestCoverage >= 5 ? "pass" : s.interestCoverage >= 3 ? null : "fail") : null));
+    cMid.append(kvRow("Debt / Equity", isNum(s.debtToEquity) ? fmt.fix(s.debtToEquity, 0) + "%" : "—",
+      isNum(s.debtToEquity) ? (s.debtToEquity <= 100 ? "pass" : s.debtToEquity <= 200 ? null : "fail") : null));
+    cMid.append(kvRow("Current ratio", fmt.fix(s.currentRatio, 2),
+      isNum(s.currentRatio) ? (s.currentRatio >= 1.5 ? "pass" : s.currentRatio >= 1 ? null : "fail") : null));
+    for (const f of r.flags) {
+      const w = el("div", "kv");
+      w.append(el("span", "k", "⚠ " + f));
+      cMid.append(w);
+    }
+  } else cMid.append(el("p", "meta", r.st ? "None of these figures is available for this company, so nothing here was checked." : TW.canLookup() ? "Not loaded yet. Use Load detail above." : "Balance-sheet figures for names outside the starting list load on the Mac copy of this dashboard."));
   grid.append(cMid);
 
-  // --- right: PEG implied target calculator
+  // --- right: price from PEG × growth × EPS
   const cRight = el("div", "calc");
-  cRight.append(el("h4", null, "Implied target price — P = PEG × G × Forward EPS"));
-
-  const state = {
-    peg: s.pegBaseline || data.config.pegBaseline || 1.15,
-    g: isNum(s.growthDefaultPct) ? s.growthDefaultPct : 10,
-    eps: isNum(s.forwardEps) ? s.forwardEps : 0,
+  cRight.append(el("h4", null, "Price = PEG × growth % × EPS"));
+  const ok = (v) => isNum(v) && v > 0;
+  const presets = [];
+  if (!r.cur && isNum(r.pegP)) presets.push(["Next year at a PEG of 1", 1, r.g2, r.e2]);      // only when the table shows that figure too
+  // today's PEG is only carried forward when it rests on enough growth to mean something
+  if (!r.cur && r.pegOk && ok(r.g2) && ok(r.e2)) presets.push(["Next year at today's PEG", r.peg1, r.g2, r.e2]);
+  if (!r.cur && r.pegOk && ok(r.g1) && ok(r.e1)) presets.push(["This year at today's PEG", r.peg1, r.g1, r.e1]);
+  const start = presets[0] || null;          // with no preset the boxes open empty: nothing is filled in that is not the company's own figure
+  const num3 = (label, step) => {
+    const w = el("label", null, label + "  ");
+    const i = document.createElement("input");
+    i.type = "number"; i.step = step; i.min = "0";
+    w.append(i);
+    return [w, i];
   };
-
-  const pegLbl = el("label");
-  const gLbl = el("label");
-  const pegTxt = el("span");
-  const gTxt = el("span");
-  const pegIn = document.createElement("input");
-  pegIn.type = "range"; pegIn.min = "0.5"; pegIn.max = "2.5"; pegIn.step = "0.05"; pegIn.value = String(state.peg);
-  const gIn = document.createElement("input");
-  gIn.type = "range"; gIn.min = "0"; gIn.max = "60"; gIn.step = "0.5"; gIn.value = String(Math.max(0, Math.min(60, state.g)));
-  const epsWrap = el("label", null, "Forward EPS  ");
-  const epsIn = document.createElement("input");
-  epsIn.type = "number"; epsIn.step = "0.01"; epsIn.value = isNum(s.forwardEps) ? String(s.forwardEps) : "";
-  epsWrap.append(epsIn);
-
+  const [pegW, pegIn] = num3("PEG", "0.05"), [gW, gIn] = num3("EPS growth %", "0.5"), [epsW, epsIn] = num3("EPS", "0.01");
   const out = el("div", "calc-out");
   const target = el("div", "target");
   const upside = el("div", "tile-delta");
-  const cmp = el("div", "meta");
-  out.append(target, upside, cmp);
-
-  function recalc() {
-    state.peg = parseFloat(pegIn.value);
-    state.g = parseFloat(gIn.value);
-    state.eps = parseFloat(epsIn.value);
-    pegTxt.textContent = `PEG baseline (sector norm ≈ 1.0–1.3): ${state.peg.toFixed(2)}`;
-    gTxt.textContent = `Expected EPS growth G: ${state.g.toFixed(1)}%`;
-    if (isNum(state.peg) && isNum(state.g) && isNum(state.eps) && state.g > 0 && state.eps > 0) {
-      const p = state.peg * state.g * state.eps;
+  out.append(target, upside);
+  function recalc() {          // always from the figures as shown, so the boxes multiply to the price
+    const peg = parseFloat(pegIn.value), gr = parseFloat(gIn.value), eps = parseFloat(epsIn.value);
+    if (ok(peg) && ok(gr) && ok(eps)) {
+      const p = peg * gr * eps;
       target.textContent = fmt.money(p);
-      const up = isNum(s.price) ? (p / s.price - 1) * 100 : null;
-      upside.textContent = isNum(up) ? fmt.signed(up, 1, "% vs live price") : "";
-      upside.className = "tile-delta " + ((up ?? 0) >= 0 ? "up" : "down");
-      const fy = s.fwd || {};
-      const fyBits = [];
-      if (isNum(fy.egF1Pct)) fyBits.push(`EG F1 ${fmt.signed(fy.egF1Pct, 1)}%`);
-      if (isNum(fy.egF2Pct)) fyBits.push(`EG F2 ${fmt.signed(fy.egF2Pct, 1)}%`);
-      cmp.textContent = `Growth candidates — fwd/trailing implied: ${fmt.signed(s.growthEpsImpliedPct, 1, "%")} · reported: ${fmt.signed(s.growthReportedPct, 1, "%")}` +
-        (fyBits.length ? ` · consensus: ${fyBits.join(", ")}` : "");
+      const up = isNum(r.price) ? (p / r.price - 1) * 100 : null;
+      upside.textContent = isNum(up) ? fmt.signed(up, 1, "% vs the price now") : "";
+      upside.className = "tile-delta";
     } else {
       target.textContent = "n/a";
-      upside.textContent = "PEG pricing needs positive growth and positive forward EPS";
+      upside.textContent = "This needs positive growth and positive EPS";
       upside.className = "tile-delta";
-      cmp.textContent = "";
     }
   }
-  pegIn.addEventListener("input", recalc);
-  gIn.addEventListener("input", recalc);
-  epsIn.addEventListener("input", recalc);
-
-  pegLbl.append(pegTxt, pegIn);
-  gLbl.append(gTxt, gIn);
-  cRight.append(pegLbl, gLbl, epsWrap, out);
-  for (const note of s.pegNotes || []) {
-    const n = el("div", "formula");
-    n.append(el("span", null, "⚠ " + note));
-    cRight.append(n);
+  const set = (peg, gr, eps) => {
+    const sig = (v, d) => String(+(Math.abs(v) < 1 ? v.toPrecision(3) : v.toFixed(d)));
+    pegIn.value = sig(peg, 2); gIn.value = sig(gr, 2); epsIn.value = sig(eps, 2);
+    recalc();
+  };
+  for (const i of [pegIn, gIn, epsIn]) i.addEventListener("input", () => { card.dataset.typed = "1"; recalc(); });
+  if (presets.length) {
+    const row = el("div", "calc-presets");
+    for (const [label, peg, gr, eps] of presets) row.append(mk(label, () => { delete card.dataset.typed; set(peg, gr, eps); }));
+    cRight.append(row);
   }
-  cRight.append(el("div", "formula", "Reverse-engineered PEG: a stock deserving PEG ≈ baseline at growth G should trade at P = baseline × G × EPS_fwd. Compare to the live price to flag mispriced outliers — then verify the story qualitatively."));
+  cRight.append(pegW, gW, epsW, out);
+  if (r.small) cRight.append(el("div", "formula", "⚠ Tiny or negative earnings, or growth that is a rebound from a fall, make a PEG price a poor guide for this company."));
+  if (r.cur) cRight.append(el("div", "formula", `⚠ Estimates are in ${r.cur}; enter EPS in dollars to use this.`));
+  cRight.append(el("div", "formula", "Change the EPS and growth to see what a new estimate or a guidance change does to the price if the PEG holds. A what-if, not a forecast."));
   grid.append(cRight);
 
   card.append(grid);
-  recalc();
-  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (typed && typed.length === 3) { [pegIn.value, gIn.value, epsIn.value] = typed; card.dataset.typed = "1"; recalc(); }
+  else if (start) set(start[1], start[2], start[3]); else recalc();
+  if (!quiet) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 /* ================================ theme ================================ */
@@ -1220,11 +1335,11 @@ function initTheme() {
 /* ================================ history mode ================================ */
 
 const DIV_META = {
-  none: { severity: "info", message: "No strong market-vs-fundamentals divergence at this date." },
-  bearish_divergence: { severity: "critical", message: "BEARISH DIVERGENCE — the market was trending up while leading fundamentals deteriorated. Valuations exposed to downgrades." },
-  bullish_divergence: { severity: "warning", message: "BULLISH DIVERGENCE — the market was selling off while leading fundamentals improved." },
-  aligned_bullish: { severity: "good", message: "ALIGNED — market trend and fundamentals both bullish at this date." },
-  aligned_bearish: { severity: "serious", message: "ALIGNED — market trend and fundamentals both bearish at this date." },
+  none: { severity: "info", message: "The S&P 500's trend and this tally did not point clearly opposite ways at this date." },
+  bearish_divergence: { severity: "info", message: "At this date the S&P 500 was trending up while this tally read down. They disagreed." },
+  bullish_divergence: { severity: "info", message: "At this date the S&P 500 was trending down while this tally read up. They disagreed." },
+  aligned_bullish: { severity: "info", message: "At this date the S&P 500's trend and this tally both read up." },
+  aligned_bearish: { severity: "info", message: "At this date the S&P 500's trend and this tally both read down." },
 };
 
 const SPARK_YEARS = 5;            // card charts show a trailing 5-year window in both modes
@@ -1823,8 +1938,22 @@ function initHistoryControls() {
     clearTimeout(t);
     t = setTimeout(() => setHistory(i >= rows.length - 1 ? null : i), 140);
   });
-  $("#history-today").addEventListener("click", () => setHistory(null));
+  $("#history-today").addEventListener("click", () => { $("#study-dates").value = ""; setHistory(null); });
+  // dates the investment philosophy studies. They are mostly Sundays; each opens on the Friday before, and both dates are shown.
+  const pick = $("#study-dates");
+  for (const [d, why] of STUDY) { const o = document.createElement("option"); o.value = d; o.textContent = `${d}: ${why}`; pick.append(o); }
+  pick.addEventListener("change", () => {
+    if (!pick.value || !CURRENT || !CURRENT.history) return;
+    const rows = CURRENT.history.rows;
+    let i = rows.findIndex((r) => r.d > pick.value) - 1;
+    if (i === -2) i = rows.length - 1;
+    if (i < 0) return;
+    STUDY_NOTE[rows[i].d] = `the Friday on or before ${pick.value}`;
+    setHistory(i);
+  });
 }
+const STUDY = [["2003-01-03", "a normal curve at low rates"], ["2005-07-24", "normal, Fed funds 3.25%"], ["2006-12-24", "short end above the 10-year"], ["2015-11-08", "curve replay"], ["2018-08-31", "manufacturing survey near its peak"], ["2019-02-17", "flat"], ["2019-08-30", "Fed funds above the 10-year"], ["2019-11-10", "after three cuts"], ["2019-12-29", "end of 2019"], ["2020-02-02", "inverting from the front"], ["2020-03-01", "the shock begins"], ["2020-06-07", "normal again"], ["2021-01-03", "a normal curve at very low rates"]];
+const STUDY_NOTE = {};
 
 /* ================================ boot & refresh ================================ */
 
@@ -1834,7 +1963,7 @@ function renderAll(data, histIdx = null) {
   const row = CURRENT_HIST !== null && data.history ? data.history.rows[CURRENT_HIST] : null;
   const view = row ? synthView(data, CURRENT_HIST) : liveView(data);
 
-  for (const id of ["#indicator-grid", "#indicator-table", "#curve-chart", "#coincident-row",
+  for (const id of ["#indicator-grid", "#indicator-table", "#coincident-row",
     "#divergence-banner", "#tide-card", "#spx-card", "#stress-card", "#lagging-row", "#history-note"]) {
     $(id).replaceChildren();
   }
@@ -1847,26 +1976,27 @@ function renderAll(data, histIdx = null) {
     : "data as of " + (data.generatedAtLocal || data.generatedAt);
 
   renderIndicators(view);
-  renderCurve(view);
   renderCoincident(view);
   renderTide(view);
   renderSpx(view);
   renderStress(view, row);
   renderLagging(data);          // lagging + screen always show current data
   renderScreen(data);
+  renderCall(data);
   renderHistoryChart(data, CURRENT_HIST);
   syncHistoryBar(data, CURRENT_HIST);
+  if (loaded("MACRO")) MACRO.render(data, row ? row.d : null);
+  else for (const q of ["#mc-stage1", "#mc-stage2"]) $(q).replaceChildren(el("div", "card", "This part of the page did not load. Reload the page to try again."));
 
   // history mode: dim the current-only sections and explain the reconstruction
   $("#stage4").classList.toggle("history-dim", !!row);
   $("#lagging-row").classList.toggle("history-dim", !!row);
-  const strip = document.querySelector("#stage3 .strip-label");
-  if (strip) strip.classList.toggle("history-dim", !!row);
+  $("#call-card").classList.toggle("history-dim", !!row);
   if (row) {
     const b = el("div", "banner warning");
     b.append(el("span", "b-ico", "⏱"),
-      el("span", null, `Time travel — viewing ${row.d}. ${data.history.note} ` +
-        "Stage 4 and the lagging strip still show CURRENT data (dimmed)."));
+      el("span", null, `Replaying ${row.d}${STUDY_NOTE[row.d] ? " (" + STUDY_NOTE[row.d] + ")" : ""}. ${data.history.note} ` +
+        "Figures are today’s revised data, cut at that date. Your macro call, what you expect, stage 4 and the lagging strip stay as they are now (dimmed)."));
     $("#history-note").append(b);
   }
 
@@ -1877,12 +2007,12 @@ function renderAll(data, histIdx = null) {
     $("#history-note").append(b);
   }
 
-  if (typeof TW !== "undefined") TW.onData();   // the trade workflow always shows live data
+  if (loaded("TW")) TW.onData();   // the trade workflow always shows live data
 
   if (!row && data.errors && data.errors.length) {
     const b = el("div", "banner warning");
     b.append(el("span", "b-ico", "◆"), el("span", null, "Some feeds failed on the last fetch: " + data.errors.join(" · ")));
-    $("#divergence-banner").append(b);
+    $("#history-note").append(b);
   }
 }
 
@@ -1959,7 +2089,7 @@ function initRefresh(serverless) {
       if (!kick.ok && kick.status !== 202) throw new Error("HTTP " + kick.status);
       const t0 = Date.now();
       let done = false;
-      while (Date.now() - t0 < 300000) {
+      while (Date.now() - t0 < 600000) {      // the local server gives a refresh ten minutes; a daily market-file refresh needs about four
         await new Promise((res) => setTimeout(res, 2500));
         btn.textContent = `⟳ Refreshing… ${Math.round((Date.now() - t0) / 1000)}s`;
         const st = await (await fetch("/refresh/status?t=" + Date.now())).json();
@@ -1974,7 +2104,12 @@ function initRefresh(serverless) {
       }
       if (!done) throw new Error("Timed out waiting — the fetch may still be running; reload the page in a minute.");
     } catch (err) {
-      refreshNote("serious", "Refresh failed: " + String(err.message || err));
+      let part = "";
+      try {        // a refresh that ran out of time has usually saved everything but the market file
+        const d = await (await fetch("data.json?t=" + Date.now())).json();
+        if (CURRENT && d.generatedAt > CURRENT.generatedAt) { renderAll(d); part = " The part that did finish is shown."; }
+      } catch (e) { /* nothing newer to show */ }
+      refreshNote("serious", "Refresh failed: " + String(err.message || err) + part);
     } finally {
       main.classList.remove("refreshing");
       btn.textContent = IDLE;

@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PTM Quant Dashboard</title>
-<link rel="stylesheet" href="styles.css?v=12">
-<link rel="stylesheet" href="trade.css?v=12">
+<title>Quant Dashboard</title>
+<link rel="stylesheet" href="styles.css?v=15">
+<link rel="stylesheet" href="trade.css?v=15">
+<link rel="stylesheet" href="macro.css?v=15">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌊</text></svg>">
 </head>
 <body>
 <header class="topbar">
   <div class="topbar-left">
-    <h1>PTM Quant Dashboard</h1>
+    <h1>Quant Dashboard</h1>
     <span class="meta" id="generated-at"></span>
   </div>
   <div class="view-switch" role="group" aria-label="View">
@@ -35,6 +36,7 @@
     <label for="history-slider">⏱ History</label>
     <input type="range" id="history-slider" step="1">
     <span class="history-date" id="history-date"></span>
+    <label class="mc-study"><span class="meta">Study date</span> <select id="study-dates"><option value="">choose…</option></select></label>
     <button id="history-today" class="ghost-btn" hidden>↩ Back to today</button>
   </div>
   <div id="history-note"></div>
@@ -44,22 +46,14 @@
     <div class="stage-head">
       <div class="stage-num">1</div>
       <div>
-        <h2>Macro Tide — Leading Indicators</h2>
-        <p class="stage-sub">Forward-looking, 6–12 months ahead. Is the tide coming in or going out?
-        These set the overall portfolio bias before any stock is considered.</p>
+        <h2>The Price of Money</h2>
+        <p class="stage-sub">What the bond market, the Fed and the money supply say comes first: they lead the stock
+        market, which leads earnings and growth. Open a row for the picture, then record how you read it.</p>
       </div>
     </div>
-    <div id="indicator-grid" class="card-grid"></div>
-    <div class="panel-row">
-      <div class="card wide" id="curve-panel">
-        <div class="card-title-row"><h3>Yield Curve Shape</h3><span class="src-badge live">LIVE · FRED</span></div>
-        <div id="curve-chart"></div>
-      </div>
-    </div>
-    <details class="data-table-details">
-      <summary>Data table — all leading indicators</summary>
-      <div id="indicator-table"></div>
-    </details>
+    <div id="mc-progress" class="mc-progress"></div>
+    <div id="mc-stale"></div>
+    <div id="mc-stage1" class="mc-list"></div>
   </section>
 
   <div class="funnel-connector" aria-hidden="true"><span>▼</span></div>
@@ -69,12 +63,12 @@
     <div class="stage-head">
       <div class="stage-num">2</div>
       <div>
-        <h2>Confirmation — Coincident Activity</h2>
-        <p class="stage-sub">Moves with the economy, not ahead of it. Used strictly to verify that the
-        leading signal is translating into physical activity — never to generate new trade ideas.</p>
+        <h2>Businesses and Consumers</h2>
+        <p class="stage-sub">The two halves of the private sector, downstream of the price of money, on each monthly
+        release. The licensed surveys are typed in by you and stay private.</p>
       </div>
     </div>
-    <div class="panel-row" id="coincident-row"></div>
+    <div id="mc-stage2" class="mc-list"></div>
   </section>
 
   <div class="funnel-connector" aria-hidden="true"><span>▼</span></div>
@@ -84,28 +78,48 @@
     <div class="stage-head">
       <div class="stage-num">3</div>
       <div>
-        <h2>The Call — Portfolio Bias</h2>
-        <p class="stage-sub">The composite of every leading indicator, weighted and staleness-adjusted,
-        checked against what the equity market itself is discounting.</p>
+        <h2>The View and Your Call</h2>
+        <p class="stage-sub">Every row together, then what you expect, then net long, neutral or net short: a lean, never
+        all one way, and your judgment. No score sets it. Expect to be right about 60 to 80% of the time over a career.</p>
       </div>
     </div>
-    <div id="divergence-banner"></div>
-    <div class="panel-row">
-      <div class="card wide" id="tide-card"></div>
-      <div class="card wide" id="spx-card"></div>
-    </div>
-    <div class="panel-row">
-      <div class="card wide" id="stress-card"></div>
-    </div>
-    <div class="panel-row">
-      <div class="card wide" id="tide-history-card" hidden>
-        <div class="card-title-row"><h3>Tide Score, market stress and the S&amp;P 500: scroll through the past</h3><span class="src-badge live" id="history-since">WEEKLY</span></div>
-        <div id="tide-history"></div>
-        <p class="tile-note">Swipe, drag or scroll sideways to move through time, or drag the strip underneath. Click a date to jump the whole dashboard to it. The Tide Score here is the historical version (7 indicators), so its latest point can differ from the live score above. Picking out hits by eye is misleading, because stocks rise in most periods whatever the score says.</p>
+    <div class="panel-row"><div class="card wide" id="mc-board"></div></div>
+    <div class="panel-row"><div class="card wide" id="mc-view"></div></div>
+    <div class="panel-row"><div class="card wide" id="call-card"></div></div>
+
+    <details class="mc-drawer" id="own-drawer">
+      <summary>This dashboard’s own readings: the tally, market stress, housing, other surveys and the scrollable history</summary>
+      <p class="stage-sub">None of this is a check row and none of it feeds the call. No level of the tally predicted the
+      market’s next move over 2003–2026.</p>
+
+      <h3 class="strip-label">Lagging: part of the picture, a historical record only</h3>
+      <div class="panel-row" id="lagging-row"></div>
+
+      <h3 class="strip-label">Part of the investment philosophy, but its rules for reading them are not available here</h3>
+      <div class="panel-row" id="coincident-row"></div>
+
+      <h3 class="strip-label">This dashboard’s own tally</h3>
+      <div id="divergence-banner"></div>
+      <div class="panel-row">
+        <div class="card wide" id="tide-card"></div>
+        <div class="card wide" id="spx-card"></div>
       </div>
-    </div>
-    <h3 class="strip-label">Lagging context — historical record only, never traded on directly</h3>
-    <div class="panel-row" id="lagging-row"></div>
+      <div id="indicator-grid" class="card-grid"></div>
+      <details class="data-table-details">
+        <summary>Data table: every signal in the tally</summary>
+        <div id="indicator-table"></div>
+      </details>
+      <div class="panel-row">
+        <div class="card wide" id="stress-card"></div>
+      </div>
+      <div class="panel-row">
+        <div class="card wide" id="tide-history-card" hidden>
+          <div class="card-title-row"><h3>Tide Score, market stress and the S&amp;P 500: scroll through the past</h3><span class="src-badge live" id="history-since">WEEKLY</span></div>
+          <div id="tide-history"></div>
+          <p class="tile-note">Swipe, drag or scroll sideways to move through time, or drag the strip underneath. Click a date to jump the whole dashboard to it. The Tide Score here is the historical version (7 indicators), so its latest point can differ from the live score above. Picking out hits by eye is misleading, because stocks rise in most periods whatever the score says.</p>
+        </div>
+      </div>
+    </details>
   </section>
 
   <div class="funnel-connector" aria-hidden="true"><span>▼</span></div>
@@ -116,31 +130,40 @@
       <div class="stage-num">4</div>
       <div>
         <h2>Bottom-Up Quant Screen — Stock Selection &amp; Valuation</h2>
-        <p class="stage-sub">Sector outlier ranking, “what money likes” (premium P/E ⇢ expected growth),
-        implied PEG target prices, and balance-sheet health filtering of value traps.</p>
+        <p class="stage-sub">Your list against each company’s industry: what the market pays most for (P/E),
+        who is growing faster or slower than their group this year and next, PEG, and balance-sheet health.</p>
       </div>
     </div>
+    <div id="industry-screen" hidden></div>
+    <h3 class="stage-part">Your list</h3>
     <div class="filter-row">
-      <label for="sector-filter">Sector</label>
-      <select id="sector-filter"><option value="">All sectors</option></select>
-      <span class="meta" id="screen-meta"></span>
+      <div id="screen-search"></div>
+      <div class="tw-field"><label for="sector-filter">Sector</label>
+      <select id="sector-filter"><option value="">All sectors</option></select></div>
+      <span class="meta" id="screen-note" role="status"></span>
     </div>
+    <p class="meta" id="screen-meta"></p>
     <div class="card table-card">
       <div class="table-scroll"><table id="stock-table"></table></div>
     </div>
     <div class="card" id="stock-detail" hidden></div>
     <p class="methodology">
-      Forward columns follow the quant-comps sheet: EPS FY1/FY2 are Yahoo analyst consensus for the
-      current and next fiscal year; EPS FY3 = FY2 grown at the analyst long-term growth rate (falling
-      back to F2 growth when LTG isn't published). EG F1 measures FY1 vs trailing EPS on an absolute
-      base, so improvement off a loss reads positive; PEG Fn = PE FYn ÷ EG Fn.
-      Implied target price = PEG baseline × expected EPS growth (%) × forward EPS.
-      A stock trading at a premium P/E to sector peers is priced for superior forward growth —
-      the screen flags where the live price and the growth-implied price disagree.
-      Balance-sheet ratios (interest coverage, debt/equity, current ratio) filter default-risk value traps
-      before any qualitative catalyst work.
-      † marks targets where the growth input is capped, distorted, or outside PEG's reliable range —
-      hover the value (or open the calculator) for the specific caution.
+      FY0 is the last fiscal year a company has reported; FY1 and FY2 are analysts’ average estimates
+      for the year in progress and the next one (Yahoo Finance). Growth FY1 measures FY1 against FY0,
+      and growth FY2 measures FY2 against FY1. P/E = price ÷ that year’s EPS; PEG = P/E ÷ growth %.
+      Each company is compared with the plain average of every US-listed company over $3B in its
+      industry (its sector when the industry has fewer than five), with any one company’s growth
+      counted as at most ±100%. Industries are Yahoo Finance’s; other data providers group companies
+      differently, so these averages will not match a sheet built on another source.
+      A premium P/E in both years says the market expects superior growth, which is what a long looks
+      for when the growth estimates agree; a discount with growth turning down is what a short looks for.
+      “At PEG 1, FY2” is next year’s growth % × next year’s EPS: the price if the market paid one
+      times that growth. A value-trap warning marks a forecast recovery in a stock that has already
+      halved. Balance-sheet ratios (interest coverage, debt/equity, current ratio) are a later check
+      on default risk. † marks figures distorted by tiny or negative earnings or by a rebound after a fall. Estimates are analyst
+      averages.
+      The list is ordered by growth profile, never by “upside”: the top of a table is not a trade.
+      Nothing here is a recommendation.
     </p>
   </section>
 
@@ -156,10 +179,13 @@
 </footer>
 
 <div id="tooltip" class="tooltip" hidden></div>
-<script src="data.js?v=12"></script>
-<script src="trade_calc.js?v=12"></script>
-<script src="app.js?v=12"></script>
-<script src="trade_show.js?v=12"></script>
-<script src="trade.js?v=12"></script>
+<script src="data.js?v=15"></script>
+<script src="trade_calc.js?v=15"></script>
+<script src="app.js?v=15"></script>
+<script src="trade_show.js?v=15"></script>
+<script src="trade.js?v=15"></script>
+<script src="screen.js?v=15"></script>
+<script src="macro_calc.js?v=15"></script>
+<script src="macro.js?v=15"></script>
 </body>
 </html>

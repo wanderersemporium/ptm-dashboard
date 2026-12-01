@@ -25,9 +25,9 @@ rec = {
     "divergence": (data["tide"].get("divergence") or {}).get("type"),
     "spx": spx.get("price"),
     "indicators": {
-        i["id"]: {"value": None if str(i.get("source", "")).startswith("manual") else i["value"],
-                  "signal": i["signal"], "asOf": i["asOf"], "w": i["effectiveWeight"]}
+        i["id"]: {"value": i["value"], "signal": i["signal"], "asOf": i["asOf"], "w": i["effectiveWeight"]}
         for i in data["indicators"]
+        if not str(i.get("source", "")).startswith("manual")      # nothing about a licensed reading, not even its sign
     },
 }
 with out.open("a") as f:

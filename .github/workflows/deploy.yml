@@ -23,6 +23,7 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 40      # a stuck data source must not hold up the next hourly run
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -37,7 +38,9 @@ jobs:
         run: pip install yfinance certifi
 
       - name: Seed previous data (stage-4 fallback if Yahoo rate-limits)
-        run: curl -fsSL "https://wanderersemporium.github.io/ptm-dashboard/data.json" -o data.json || true
+        run: |
+          curl -fsSL "https://wanderersemporium.github.io/ptm-dashboard/data.json" -o data.json || true
+          curl -fsSL "https://wanderersemporium.github.io/ptm-dashboard/symbols.json" -o symbols.json || rm -f symbols.json
 
       - name: Pull all data and recompute scores
         run: python fetch_data.py
@@ -45,7 +48,8 @@ jobs:
       - name: Assemble site
         run: |
           mkdir -p site
-          cp index.html styles.css trade.css app.js trade_calc.js trade_show.js trade.js data.js data.json site/
+          cp index.html styles.css trade.css macro.css app.js trade_calc.js trade_show.js trade.js screen.js macro_calc.js macro.js data.js data.json site/
+          if [ -f symbols.json ]; then cp symbols.json site/; fi
           touch site/.nojekyll
 
       - uses: actions/configure-pages@v5

@@ -1,9 +1,9 @@
 <meta charset="utf-8">
-<title>PTM Quant Dashboard</title>
+<title>Quant Dashboard</title>
 <link rel="stylesheet" href="styles.css?v=10">
 <header class="topbar">
   <div class="topbar-left">
-    <h1>PTM Quant Dashboard</h1>
+    <h1>Quant Dashboard</h1>
     <span class="meta" id="generated-at"></span>
   </div>
   <div class="topbar-right">
@@ -103,8 +103,7 @@
       <div class="stage-num">4</div>
       <div>
         <h2>Bottom-Up Quant Screen — Stock Selection &amp; Valuation</h2>
-        <p class="stage-sub">Sector outlier ranking, “what money likes” (premium P/E ⇢ expected growth),
-        implied PEG target prices, and balance-sheet health filtering of value traps.</p>
+        <p class="stage-sub">Your list against each company’s industry: what the market pays most for, who is growing faster or slower than their group, and balance-sheet health.</p>
       </div>
     </div>
     <div class="filter-row">
@@ -116,19 +115,7 @@
       <div class="table-scroll"><table id="stock-table"></table></div>
     </div>
     <div class="card" id="stock-detail" hidden></div>
-    <p class="methodology">
-      Forward columns follow the quant-comps sheet: EPS FY1/FY2 are Yahoo analyst consensus for the
-      current and next fiscal year; EPS FY3 = FY2 grown at the analyst long-term growth rate (falling
-      back to F2 growth when LTG isn't published). EG F1 measures FY1 vs trailing EPS on an absolute
-      base, so improvement off a loss reads positive; PEG Fn = PE FYn ÷ EG Fn.
-      Implied target price = PEG baseline × expected EPS growth (%) × forward EPS.
-      A stock trading at a premium P/E to sector peers is priced for superior forward growth —
-      the screen flags where the live price and the growth-implied price disagree.
-      Balance-sheet ratios (interest coverage, debt/equity, current ratio) filter default-risk value traps
-      before any qualitative catalyst work.
-      † marks targets where the growth input is capped, distorted, or outside PEG's reliable range —
-      hover the value (or open the calculator) for the specific caution.
-    </p>
+    <p class="methodology">Growth is measured from each company’s last reported fiscal year and compared with every US-listed company over $3B in its industry. See the live page for the full method. Nothing here is a recommendation.</p>
   </section>
 
 </main>
