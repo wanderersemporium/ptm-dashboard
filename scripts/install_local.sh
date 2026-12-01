@@ -6,7 +6,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$HOME/Library/Application Support/ptm-dashboard"
 mkdir -p "$DEST"
-for f in index.html app.js styles.css fetch_data.py serve.py config.json; do
+for f in index.html app.js trade_calc.js trade.js styles.css trade.css fetch_data.py trade_data.py serve.py config.json; do
   cp "$SRC/$f" "$DEST/$f.new" && mv "$DEST/$f.new" "$DEST/$f"
 done
 cp "$SRC/scripts/cloud_backup.sh" "$DEST/cloud_backup.sh.new"

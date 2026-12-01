@@ -27,6 +27,20 @@ A local, self-refreshing dashboard implementing the PTM indicator framework as a
    at analyst long-term growth with fallback to F2 growth when LTG isn't published. PE F1 / PEG F1 /
    PEG F2 are sortable columns in the table; the full FY grid is in each ticker's detail panel.
 
+## Trade workflow
+
+The **Trade workflow** view (`trade.js`, `trade_calc.js`, `trade.css`, data from `trade_data.py`) takes an idea through
+volatility / opportunity set → fundamentals → timing → trade structure → risk management → track record. It checks
+decisions against limits the user sets (none are filled in) and places no orders. Market inputs: Yahoo daily prices,
+earnings dates and delayed option quotes (only derived volatilities are stored), and the Federal Reserve, FRED and BEA
+release calendars. `trade_calc.js` holds every calculation, with no page code.
+
+Trades are private and never enter the repo or the published site. On the Mac (http://localhost:8742) `serve.py`
+saves them in `~/Library/Application Support/ptm-dashboard-journal/` with a second copy in
+`ptm-dashboard-journal-copy/`, the previous version, a dated copy for each day of changes (400 days, then one a month
+for good), and automatic recovery from the newest good copy. On the public page they stay in that browser.
+Public builds (`PTM_PUBLIC`) never read the journal; the Mac's own build adds unfinished journal tickers to its data.
+
 ## Daily / weekly use
 
 Open **http://localhost:8742** (served permanently by the server

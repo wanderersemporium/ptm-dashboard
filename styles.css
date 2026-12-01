@@ -133,6 +133,9 @@ main { max-width: 1240px; margin: 0 auto; padding: 26px 22px 60px; }
   content: ""; flex: 1; border-top: 1px solid var(--grid);
 }
 
+.page-note { max-width: 1240px; margin: 0 auto; padding: 0 22px; }
+.page-note .banner { margin: 16px 0 -8px; }
+
 /* ---------- cards ---------- */
 .card {
   background: var(--surface);

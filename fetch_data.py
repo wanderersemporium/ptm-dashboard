@@ -43,6 +43,10 @@ EUROSTAT_ESI = ("https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/
                 "?format=JSON&lang=EN&s_adj=SA&indic=BS-ESI-I&geo={geo}&sinceTimePeriod=2015-01")
 NFIB_API = "https://api.nfib-sbet.org/rest/sbetdb/_proc/getIndicators2"
 
+# The trade journal lives outside the folder the local server publishes (see serve.py).
+JOURNAL = Path(os.environ.get("PTM_JOURNAL_DIR") or
+               Path.home() / "Library/Application Support/ptm-dashboard-journal") / "journal.json"
+
 ERRORS = []
 
 
@@ -1649,6 +1653,27 @@ def main():
             except Exception:
                 pass
 
+    log("fetching trade workflow inputs…")
+    trade, extra_stocks = None, []
+    try:
+        import trade_data
+        try:
+            prev_trade = json.loads((HERE / "data.json").read_text()).get("trade")
+        except Exception:
+            prev_trade = None
+        if os.environ.get("PTM_SKIP_STOCKS"):
+            trade = prev_trade
+        else:
+            # names from the Mac's own trade journal; public builds never look at it
+            extra = [] if os.environ.get("PTM_PUBLIC") else [
+                t for t in trade_data.journal_tickers(JOURNAL) if t not in cfg["watchlist"]]
+            rate = trade_data.short_rate(payload.get("yieldCurveSnapshot"))
+            trade = trade_data.fetch_trade(list(cfg["watchlist"]) + extra, rate, prev_trade)
+            if extra:
+                extra_stocks, _ = fetch_stocks({**cfg, "watchlist": extra})
+    except Exception as e:
+        record_error("trade workflow inputs", e)
+
     data = {
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "generatedAtLocal": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z"),
@@ -1661,6 +1686,8 @@ def main():
         "lagging": cl["lagging"],
         "stocks": stocks,
         "sectorMeta": sector_meta,
+        "trade": trade,
+        "extraStocks": extra_stocks,
         "history": history,
         "config": {
             "pegBaseline": cfg.get("pegBaseline"),

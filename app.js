@@ -76,7 +76,7 @@ function niceTicks(min, max, count = 3) {
   let step = mag;
   for (const m of [1, 2, 2.5, 5, 10]) { if (step0 <= m * mag) { step = m * mag; break; } }
   const ticks = [];
-  for (let t = Math.ceil(min / step) * step; t <= max + 1e-9; t += step) ticks.push(+t.toFixed(10));
+  for (let t = Math.ceil(min / step) * step; t <= max + 1e-9 && ticks.length < 60; t += step) ticks.push(+t.toFixed(10));
   return ticks;
 }
 
@@ -166,7 +166,7 @@ function lineChart(container, series, opts = {}) {
       }
       const xl = (i, anchor) => {
         const lbl = svgEl("text", { x: x(i), y: H - 6, "text-anchor": anchor, "font-size": 10, fill: "var(--muted)" });
-        lbl.textContent = opts.categories ? xKeys[i] : String(xKeys[i]).slice(0, 7);
+        lbl.textContent = opts.categories || !/^\d{4}-/.test(xKeys[i]) ? xKeys[i] : String(xKeys[i]).slice(0, 7);
         svg.append(lbl);
       };
       if (opts.categories) xKeys.forEach((_, i) => xl(i, "middle"));
@@ -1877,6 +1877,8 @@ function renderAll(data, histIdx = null) {
     $("#history-note").append(b);
   }
 
+  if (typeof TW !== "undefined") TW.onData();   // the trade workflow always shows live data
+
   if (!row && data.errors && data.errors.length) {
     const b = el("div", "banner warning");
     b.append(el("span", "b-ico", "◆"), el("span", null, "Some feeds failed on the last fetch: " + data.errors.join(" · ")));
@@ -1972,9 +1974,7 @@ function initRefresh(serverless) {
       }
       if (!done) throw new Error("Timed out waiting — the fetch may still be running; reload the page in a minute.");
     } catch (err) {
-      const b = el("div", "banner serious");
-      b.append(el("span", "b-ico", "⚠"), el("span", null, "Refresh failed: " + String(err.message || err)));
-      $("#divergence-banner").prepend(b);
+      refreshNote("serious", "Refresh failed: " + String(err.message || err));
     } finally {
       main.classList.remove("refreshing");
       btn.textContent = IDLE;
@@ -2010,7 +2010,7 @@ async function boot() {
     }
   }
 
-  $("#main").hidden = false;
+  $("#main").hidden = /^#trade/.test(location.hash);
   initHistoryControls();
   renderAll(data);
   initRefresh(serverless);
