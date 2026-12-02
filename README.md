@@ -63,6 +63,23 @@ was never published (October 2026 against October 2025) has no figure.
 Known gaps: the VIX reading rules, building-permit rules, commodity prices and international money markets are not
 known here, so there are no rows for them. No survey history is shipped: it has to be typed or pasted in.
 
+## Company guidance
+
+Where a company gives its own EPS or revenue forecast in its latest earnings press release, `guidance_data.py`
+reads it from the filing at the SEC (8-K, item 2.02) and the page sets it beside the analysts' range: the company's
+range, what it said before, and where analysts sit. It is read by a program that prefers silence to a wrong number,
+so "none found" is common: many companies give no figures in the release, or only on the call. Each popup links to
+the filing. GAAP figures are not set beside analysts' adjusted ones, organic revenue is not set beside reported
+revenue, and guidance from a release more than about four months old is shown as old. No free source of
+structured company guidance exists; the paid ones do not allow public display.
+The SEC serves filings only to automated tools that declare who runs them. The owner's declaration is kept privately,
+in `~/.config/quant-dashboard/sec-user-agent` on the Mac and the repository secret `SEC_USER_AGENT` for public builds,
+never in this code; without it there is no guidance. Accuracy, measured on 105 randomly drawn companies the
+reader had never seen (hand-labelled from their releases, each label checked by a second reader): 58 of 61 figures it
+read were right, about 41% of the figures companies gave were read at all. Two of the three errors gave a fiscal year
+an end date a year late; the page now hides any figure whose period and end date disagree, which hid those two and none
+of the 297 hand-labelled figures. "None found" therefore means only that this program found none.
+
 ## Your list and the whole market
 
 There is no fixed watchlist. Both views show **your list**: search any US-listed ticker or company

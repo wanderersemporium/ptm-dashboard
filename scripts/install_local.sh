@@ -6,7 +6,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$HOME/Library/Application Support/ptm-dashboard"
 mkdir -p "$DEST"
-FILES="index.html app.js trade_calc.js trade_show.js trade.js screen.js macro_calc.js macro.js styles.css trade.css macro.css fetch_data.py trade_data.py fund_data.py universe_data.py macro_data.py serve.py config.json"
+FILES="index.html app.js trade_calc.js trade_show.js trade.js screen.js macro_calc.js macro.js styles.css trade.css macro.css fetch_data.py trade_data.py fund_data.py universe_data.py guidance_data.py macro_data.py serve.py config.json"
 # Copy everything beside its target first: if any file is missing this stops before a single one is replaced.
 for f in $FILES; do cp "$SRC/$f" "$DEST/$f.new"; done
 for f in $FILES; do mv "$DEST/$f.new" "$DEST/$f"; done

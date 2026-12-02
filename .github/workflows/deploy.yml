@@ -43,6 +43,8 @@ jobs:
           curl -fsSL "https://wanderersemporium.github.io/ptm-dashboard/symbols.json" -o symbols.json || rm -f symbols.json
 
       - name: Pull all data and recompute scores
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}   # the owner's declared SEC name, kept as a repository secret
         run: python fetch_data.py
 
       - name: Assemble site

@@ -523,6 +523,16 @@ const TC = (() => {
 
   const GUIDE_ACTIONS = ["raised", "lowered", "reaffirmed", "narrowed", "initiated", "updated"];
   const SEC_PAGE = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/\d{1,10}\/[\w\-]{1,40}\/[\w.\-]{0,80}$/;
+  /** Whether a guidance item's named period and its end date can be the same period. A fiscal year named Y ends in
+   *  calendar Y, or early in Y+1 (52/53-week years, years named by their start); a quarter of fiscal Y can also end in
+   *  Y-1. A name with no year says nothing and passes. Only ever hides an item, never changes one. */
+  function periodAgrees(period, horizon, end) {
+    // a four-digit year anywhere, or two digits only when written as a year ("FY27", "fiscal '27"), never "12 months"
+    const m = String(period || "").toUpperCase().match(/(?:^|[^0-9])(?:(?:FY|CY|FISCAL\s*)?((?:19|20)\d{2})|(?:FY|CY|FISCAL\s*'?|')(\d{2}))(?![0-9])/);
+    if (!m || !isIso(end)) return true;
+    const y = m[1] ? +m[1] : 2000 + +m[2], e = +end.slice(0, 4), mo = +end.slice(5, 7);
+    return e === y || (e === y + 1 && mo <= 3) || (horizon === "quarter" && e === y - 1);
+  }
   /** What the company itself forecast in its latest earnings release, or null. Only links to SEC's own site are kept. */
   function cleanGuidance(g) {
     g = obj(g);
@@ -535,6 +545,7 @@ const TC = (() => {
       if (x.form === "floor") hi = null;
       if (x.form === "ceiling") lo = null;
       if ((lo === null && hi === null) || (x.form === "range" && (lo === null || hi === null || lo > hi)) || !isIso(x.periodEnd)) return null;
+      if (!periodAgrees(str(x.period), x.horizon, x.periodEnd)) return null;      // a year that its own end date contradicts is not shown
       if (x.unit !== "pct_growth" && x.metric === "revenue" && [lo, hi].some((v) => v !== null && v <= 0)) return null;
       const before = (v) => (GUIDE_ACTIONS.slice(0, 4).includes(x.action) ? nn(v) : null);
       return { metric: x.metric, basis: x.basis === "adjusted" || x.basis === "gaap" ? x.basis : null, horizon: x.horizon, period: (str(x.period) || "").slice(0, 24), periodEnd: x.periodEnd, form: x.form, unit: x.unit, low: lo, high: hi,
@@ -1048,7 +1059,7 @@ const TC = (() => {
     num, days, addDays, cdf, option, solveVol, volAt, legValue, unitValue, unitAt, multOf, STRUCTURES, defaultStrikes, strikesOk, nearest,
     expiryProfit, limits, breakevens, riskPerUnit, capitalPerUnit, planProblems, rewardRisk, typicalMove,
     openQty, openedQty, avgPx, fees, profit, opened, closed, rMultiple, openRisk,
-    cleanMarket, cleanFund, cleanPeers, cleanGuidance, guidanceRows, guidancePrice, guidanceStale, guidanceLean, isIso, capClass, cleanUniverse, universeGroup, liteMarket, searchTickers,
+    cleanMarket, cleanFund, cleanPeers, cleanGuidance, periodAgrees, guidanceRows, guidancePrice, guidanceStale, guidanceLean, isIso, capClass, cleanUniverse, universeGroup, liteMarket, searchTickers,
     FLAT, FLAT_PE, CAP_GROWTH, CAP_PE, LONG_CAP, SHORT_CAP, DAYS_TO_COVER, PROFILES, growth, rel, ratios, ownNumbers, dividendState, pegPrice, pegUsable, weakGrowth, LOW_GROWTH, PEG_MIN_GROWTH, holdPrice, yearProgress, peerStats, MAX_LEFT_OUT, longProfile, shortProfile, slide, setupMarks, screenGroup, LONG_STEPS, SHORT_STEPS,
     CHECKS, CHECK_FIELDS, VIEW, VIEW_FIELDS, SURVEYS, fieldStamp, mergeRec, SURVEY_MAX, SURVEY_MONTHS,
     weekdays, HORIZON, race, raceVerdict, ideaTicks, exposures, bookChecks, correlation, ruleChecks, maxUnits, bootstrap, trackStats, merge,

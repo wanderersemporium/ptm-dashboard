@@ -282,9 +282,15 @@ GUIDE_KEYS = ("metric", "basis", "horizon", "period", "periodEnd", "form", "unit
 
 
 def has_reader():
-    """The release reader is an optional part. Without it there is no guidance at all, including any stored earlier."""
-    import importlib.util
-    return importlib.util.find_spec("guidance_data") is not None
+    """The release reader is an optional part, and the SEC serves filings only to a tool that declares who runs it.
+    Without the reader, or without that declaration (set privately by the owner), there is no guidance at all,
+    including any stored earlier."""
+    try:
+        import guidance_data
+        guidance_data.sec_user_agent()
+        return True
+    except Exception:
+        return False
 
 
 def reader_version():
